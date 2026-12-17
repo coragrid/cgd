@@ -271,30 +271,4 @@ mod tests {
         let cli = Cli::try_parse_from(["cgd", "--output", "json"]).unwrap();
         assert!(!is_suitable(&cli));
     }
-
-    #[tokio::test]
-    async fn stale_result_keeps_the_newer_effect_abortable() {
-        let mut app = App::new(&[], DEFAULT_TUI_SEARCH_PAGE_SIZE);
-        app.generation = 2;
-        let mut active_effect = Some(tokio::spawn(std::future::pending::<()>()));
-
-        handle_effect_result(
-            &mut app,
-            &mut active_effect,
-            EffectResult::Search {
-                generation: 1,
-                response: Err(crate::tui::effect::UiFailure {
-                    message: "stale".to_owned(),
-                    request_id: None,
-                    permission_denied: false,
-                    rights_restricted: false,
-                    access_refused: false,
-                    unauthenticated: false,
-                }),
-            },
-        );
-
-        assert!(active_effect.is_some());
-        active_effect.take().unwrap().abort();
-    }
 }

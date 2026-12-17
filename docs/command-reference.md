@@ -14,7 +14,7 @@ Usage: cgd [OPTIONS] [COMMAND]
 Commands:
   auth         Inspect private-alpha authentication
   config       Inspect effective non-secret configuration
-  resolve      Resolve a name, domain, external identifier, or Coragrid company ID
+  resolve      Resolve a name, external identifier, or Coragrid company ID
   companies    Search and retrieve canonical companies
   financials   Read a company's financial statements and their lines
   facts        Trace relationship, ownership and financial facts to their evidence
@@ -497,13 +497,13 @@ Options:
 ## `cgd resolve`
 
 ```text
-Resolve a name, domain, external identifier, or Coragrid company ID
+Resolve a name, external identifier, or Coragrid company ID
 
 Usage: cgd resolve [OPTIONS] <QUERY>
 
 Arguments:
   <QUERY>
-          Company name, domain, or permanent co_ identifier
+          Company name or permanent co_ identifier
 
 Options:
       --address-country <ISO2>
@@ -520,22 +520,19 @@ Options:
 
           [possible values: table, json, jsonl, csv]
 
-      --domain <DOMAIN>
-          Canonical company domain hint
-
-      --json
-          Convenience alias for --output json
-
       --identifier <SCHEME:VALUE>
           Strong external selector in scheme:value form. One is supported in alpha
 
-      --no-color
-          Disable ANSI color output
+      --json
+          Convenience alias for --output json
 
       --limit <LIMIT>
           Maximum candidates returned
 
           [default: 5]
+
+      --no-color
+          Disable ANSI color output
 
       --quiet
           Print the primary identifier only where supported

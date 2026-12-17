@@ -363,6 +363,11 @@ locator of its `kind` (`regions`, `pages` and the `image` status for
 `pointer` or else `table`, `row` and `column` for `json_pointer`). It has no
 `events`. It prints unfamiliar kinds, region roles, statuses and columns as served.
 The first evidence entry must be primary and subsequent entries corroborating.
+When a filing's data file supplies the value, a `corroborating`
+`pdf_page_region` can show where the same filing's PDF prints that cell.
+Only proven and reviewed locations appear this way. A missing PDF entry
+says nothing about the value.
+
 A PDF entry takes its wording from the filing, as does any entry with a wording
 language. Every supplied financial period date must be a full date, and a
 financial value cannot be timeless. A response that lacks a member a
@@ -469,8 +474,9 @@ In a script, run the pipe under `set -o pipefail` so that a failed save is
 not hidden by `sha256sum`.
 
 `facts evidence-image` saves the image of one `pdf_page_region` entry of a
-financial fact, named by the fact's ID and the entry's `id`, which is also a
-statement line's `evidence.id`. The image is a PNG of about one page of the
+financial fact. Use the fact's ID and the PDF entry's `id`. When the
+statement line cites a data file, [read the fact](#trace-a-fact) to find
+the PDF entry. The image is a PNG of about one page of the
 filed document around the value, never the document. The value is outlined
 unless `--highlight none` is given, and an attribution footer names the
 source. `--dpr` (1, 2 or 3) is the pixel ratio asked for. Without either

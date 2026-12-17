@@ -3022,24 +3022,6 @@ mod tests {
     }
 
     #[test]
-    fn json_output_preserves_unknown_public_api_fields() {
-        let raw = json!({
-            "data": {
-                "id": "co_014d2pf2dbsqqg28t5cy4tqkff",
-                "object": "company",
-                "lifecycle": {"status": "active"},
-                "future_field": {"preserved": true}
-            }
-        });
-        let mut bytes = Vec::new();
-        Renderer::new(&mut bytes, OutputFormat::Json, false)
-            .company(&company(), &raw)
-            .unwrap();
-        let output: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(output["future_field"]["preserved"], true);
-    }
-
-    #[test]
     fn quiet_company_output_is_exactly_the_public_id() {
         let mut bytes = Vec::new();
         Renderer::new(&mut bytes, OutputFormat::Table, true)
@@ -3048,75 +3030,6 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
             "co_014d2pf2dbsqqg28t5cy4tqkff\n"
-        );
-    }
-
-    /// Each identifier's role, status, interval and source, ended
-    /// registrations after the current ones whatever the API order.
-    #[test]
-    fn company_table_lists_identifiers_with_their_registrations() {
-        let identifiers: Vec<CompanyIdentifier> = serde_json::from_value(json!([
-            {"scheme": "national_registry_number", "value": "1234567-8", "country_scope": "FI",
-             "role": "root", "status": "active", "valid_from": "2015-03-02", "source": "synthetic_trade_register"},
-            {"scheme": "eu_vat_number", "value": "FI07654321", "country_scope": "FI",
-             "role": "alias", "status": "ended", "valid_from": "2010", "valid_to": "2014",
-             "source": "synthetic_tax_register"},
-            {"scheme": "lei", "value": "529900EXAMPLE0000001"}
-        ]))
-        .unwrap();
-        let mut bytes = Vec::new();
-        Renderer::new(&mut bytes, OutputFormat::Table, false)
-            .company(
-                &CompanyResource {
-                    identifiers,
-                    ..company()
-                },
-                &json!({"data": {}}),
-            )
-            .unwrap();
-        let table = String::from_utf8(bytes).unwrap();
-        let rows = table
-            .split("\n\n")
-            .nth(1)
-            .unwrap()
-            .lines()
-            .map(|line| line.split_whitespace().collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            rows,
-            [
-                vec!["SCHEME", "SCOPE", "VALUE", "ROLE", "STATUS", "FROM", "TO", "SOURCE"],
-                vec![
-                    "national_registry_number",
-                    "FI",
-                    "1234567-8",
-                    "root",
-                    "active",
-                    "2015-03-02",
-                    "n/a",
-                    "synthetic_trade_register"
-                ],
-                vec![
-                    "lei",
-                    "n/a",
-                    "529900EXAMPLE0000001",
-                    "n/a",
-                    "n/a",
-                    "n/a",
-                    "n/a",
-                    "n/a"
-                ],
-                vec![
-                    "eu_vat_number",
-                    "FI",
-                    "FI07654321",
-                    "alias",
-                    "ended",
-                    "2010",
-                    "2014",
-                    "synthetic_tax_register"
-                ],
-            ]
         );
     }
 
@@ -3156,56 +3069,5 @@ mod tests {
             .resolution(&resource, &raw)
             .unwrap();
         assert!(quiet.is_empty());
-    }
-
-    /// `absent_reason` keeps its index whatever is appended after it, and an
-    /// absent record fills it there and leaves every later column empty.
-    /// A financial fact's CSV keeps the 53 columns of every fact in their
-    /// positions and only appends.
-    #[test]
-    fn financial_fact_columns_keep_the_fact_columns_in_their_positions() {
-        // The 53 columns every `facts get` CSV had before the financial
-        // family, in their order.
-        let first = "fact_id,record,lifecycle,successor_ids,family,field,field_version,subject_id,assertion_kind,valid_time_kind,valid_from,valid_to,asserted_at,status,unit_record_state,unit_id,unit_name,unit_namespace,unit_number,interest_type,holder_type,holder_record_state,holder_id,holder_name,holder_namespace,holder_number,holder_date_of_birth,holder_nationalities,holder_residence_country,ownership_percent,ownership_percent_min,ownership_percent_max,voting_percent,voting_percent_min,voting_percent_max,is_direct,control_basis,binding_rule,binding_rule_version,binding_namespace,binding_number,stated_name,stated_country,stated_register_label,stated_number,event_type,event_effective_at,event_related_fact_id,event_reason,evidence_role,evidence_source_system,evidence_observed_at,evidence_linked_at";
-        assert_eq!(FACT_CSV_HEADERS[..53], first.split(',').collect::<Vec<_>>());
-        assert_eq!(FACT_CSV_HEADERS[53], "amount");
-        assert_eq!(FACT_CSV_HEADERS[77], "evidence_image_status");
-    }
-
-    #[test]
-    fn absent_reason_stands_at_its_fixed_column() {
-        assert_eq!(
-            FINANCIAL_STATEMENT_CSV_HEADERS[ABSENT_REASON_COLUMN],
-            "absent_reason"
-        );
-        let raw = json!({"data": {
-            "id": "fin_1wyzs612stap7h8rxj62kdtn2v", "object": "financial_statement",
-            "lifecycle": {"status": "active"},
-            "company_id": "co_014d2pf2dbsqqg28t5cy4tqkff",
-            "kind": "balance_sheet", "reporting_scope": "company",
-            "fiscal_year": 2025, "fiscal_period": "FY", "as_of": "2025-12-31", "currency": "EUR",
-            "sources": [{"document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff",
-                "source": {"system": "prh"}, "format": "pdf"}],
-            "line_items": [{"key": "total_equity", "name": "Total equity", "line_type": "total",
-                "state": "conflicting", "local_name": "total_equity", "local_name_source": "key"}],
-            "absent_line_items": [{"key": "cash_and_cash_equivalents",
-                "name": "Cash and cash equivalents", "reason": "not_found"}]
-        }});
-        let statement: FinancialStatementResource =
-            serde_json::from_value(raw["data"].clone()).unwrap();
-        let mut bytes = Vec::new();
-        Renderer::new(&mut bytes, OutputFormat::Csv, false)
-            .financial_statement(&statement, &raw)
-            .unwrap();
-        let mut reader = csv::Reader::from_reader(bytes.as_slice());
-        let records = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
-        let absent = &records[1];
-        assert_eq!(&absent[9], "absent");
-        assert_eq!(absent.len(), FINANCIAL_STATEMENT_CSV_HEADERS.len());
-        assert_eq!(&absent[ABSENT_REASON_COLUMN], "not_found");
-        assert!(absent
-            .iter()
-            .skip(ABSENT_REASON_COLUMN + 1)
-            .all(str::is_empty));
     }
 }

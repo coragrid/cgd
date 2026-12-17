@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+- **Breaking:** `resolve` no longer looks up a company by its web domain.
+  - `--domain` is removed; a command that passes it exits `2`. A query with a
+    dot, such as `example.com`, is sent as a company name, as typed, also from
+    the terminal UI's resolve mode.
+  - Public API contract `0.7.0` refuses a resolve request that sends `domain`
+    with `400` `invalid_request`. Earlier `cgd` versions send it for
+    `--domain` and can send it for a query with a dot.
+- The locked `serde_json` moves from 1.0.150 to 1.0.157, which clears three published advisories.
+  - RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 name the
+    version that `cgd` 0.4.0 locks. `cargo install cgd --locked` and the
+    release archives build with the locked versions.
+- The security policy supports the latest published 0.5.x release; upgrade from 0.4.x.
+
+Released with public API contract `0.7.0`.
+
 ## 0.4.0 — 2026-12-02
 
 At release, no customer key has `financials:read`, the scope required to read

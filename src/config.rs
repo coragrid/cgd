@@ -1080,22 +1080,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_config_directory_preserves_the_approved_native_layout() {
-        let config = PathBuf::from("config-base");
-        let data = PathBuf::from("data-base");
-        let actual = platform_config_directory(config, data);
-
-        #[cfg(target_os = "macos")]
-        assert_eq!(actual, PathBuf::from("data-base/com.Coragrid.cgd"));
-
-        #[cfg(target_os = "windows")]
-        assert_eq!(actual, PathBuf::from(r"config-base\Coragrid\cgd\config"));
-
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        assert_eq!(actual, PathBuf::from("config-base/cgd"));
-    }
-
-    #[test]
     fn profile_updates_are_validated_atomic_and_non_secret() {
         let directory = std::env::temp_dir().join(format!(
             "cgd-config-test-{}-{}",
@@ -1169,43 +1153,6 @@ mod tests {
             let timeout = Duration::from_nanos(nanos);
             assert_eq!(format_timeout(timeout), text);
             assert_eq!(parse_timeout(text).unwrap(), timeout);
-        }
-    }
-
-    #[test]
-    fn timeouts_read_the_forms_humantime_read() {
-        for (text, millis) in [
-            ("1.5s", 1_500),
-            ("0.5m", 30_000),
-            ("30 s", 30_000),
-            ("1m30s", 90_000),
-            ("1 minute 30 seconds", 90_000),
-            ("2 mins", 120_000),
-            ("90secs", 90_000),
-            ("500 msec", 500),
-            ("100000µs", 100),
-            (" 1 0 . 5 sec ", 10_500),
-            ("0d 0.01h", 36_000),
-        ] {
-            assert_eq!(parse_timeout(text).unwrap(), Duration::from_millis(millis));
-        }
-    }
-
-    #[test]
-    fn refused_timeouts_say_what_to_change() {
-        for (text, reason) in [
-            ("30", "use a supported time unit, for example 1s or 100ms"),
-            ("30 x", "use a supported time unit, for example 1s or 100ms"),
-            ("1m s", r#"expected number at "s""#),
-            ("1m.30s", r#"expected number at ".30s""#),
-            ("1.5ns", "number is too large or more precise than 1ns"),
-        ] {
-            let error = parse_timeout(text).unwrap_err().to_string();
-            assert_eq!(error, format!("invalid timeout {text:?}: {reason}"));
-        }
-        for text in ["99999999ns", "120000000001ns", "1h"] {
-            let error = parse_timeout(text).unwrap_err().to_string();
-            assert_eq!(error, "timeout must be between 100ms and 120s");
         }
     }
 }

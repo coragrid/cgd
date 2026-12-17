@@ -8,7 +8,7 @@ for Coragrid's source-linked private-market data infrastructure.
 
 ## Quickstart
 
-The current release is `0.4.0`. Install the latest release from crates.io:
+The current release is `0.5.0`. Install the latest release from crates.io:
 
 ```bash
 cargo install cgd --locked

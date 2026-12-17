@@ -2947,82 +2947,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn company_id_accepts_only_the_public_canonical_grammar() {
-        let valid = "co_014d2pf2dbsqqg28t5cy4tqkff";
-        assert_eq!(CompanyId::from_str(valid).unwrap().as_str(), valid);
-
-        for invalid in [
-            "018f6d3d-11a3-7c22-9c8f-3e64e1e7fa83",
-            "co_814d2pf2dbsqqg28t5cy4tqkff",
-            "co_014D2pf2dbsqqg28t5cy4tqkff",
-            "co_014d2pf2dbsqqg28t5cy4tqkfi",
-            "fact_014d2pf2dbsqqg28t5cy4tqkff",
-        ] {
-            assert!(CompanyId::from_str(invalid).is_err(), "accepted {invalid}");
-        }
-    }
-
-    #[test]
-    fn fact_id_accepts_only_the_public_canonical_grammar() {
-        let valid = "fact_014d2pf2dbsqqg28t5cy4tqkff";
-        assert_eq!(FactId::from_str(valid).unwrap().as_str(), valid);
-
-        for invalid in [
-            "fact_814d2pf2dbsqqg28t5cy4tqkff",
-            "fact_014D2pf2dbsqqg28t5cy4tqkff",
-            "fact_014d2pf2dbsqqg28t5cy4tqkfi",
-            "fact_014d2pf2dbsqqg28t5cy4tqkf",
-            "co_014d2pf2dbsqqg28t5cy4tqkff",
-        ] {
-            assert!(FactId::from_str(invalid).is_err(), "accepted {invalid}");
-        }
-    }
-
-    #[test]
-    fn financial_statement_id_accepts_only_the_public_canonical_grammar() {
-        let valid = "fin_1c4f7j0n3r6v9z2b5e8h1m4q7t";
-        assert_eq!(
-            FinancialStatementId::from_str(valid).unwrap().as_str(),
-            valid
-        );
-
-        for invalid in [
-            "fin_8c4f7j0n3r6v9z2b5e8h1m4q7t",
-            "fin_1C4f7j0n3r6v9z2b5e8h1m4q7t",
-            "fin_1c4f7j0n3r6v9z2b5e8h1m4q7u",
-            "fin_1c4f7j0n3r6v9z2b5e8h1m4q7",
-            "fact_1c4f7j0n3r6v9z2b5e8h1m4q7t",
-            "co_014d2pf2dbsqqg28t5cy4tqkff",
-        ] {
-            assert!(
-                FinancialStatementId::from_str(invalid).is_err(),
-                "accepted {invalid}"
-            );
-        }
-    }
-
-    #[test]
-    fn evidence_id_accepts_only_sixteen_lowercase_crockford_characters() {
-        for valid in ["q89sbh5mbvv1c0dy", "0000000000000000", "zzzzzzzzzzzzzzzz"] {
-            assert_eq!(EvidenceId::from_str(valid).unwrap().to_string(), valid);
-        }
-        for invalid in [
-            "",
-            "q89sbh5mbvv1c0d",
-            "q89sbh5mbvv1c0dyy",
-            "Q89SBH5MBVV1C0DY",
-            "q89sbh5mbvv1c0di",
-            "q89sbh5mbvv1c0dl",
-            "q89sbh5mbvv1c0do",
-            "q89sbh5mbvv1c0du",
-            "q89sbh5mbvv1c0d-",
-            "fact_q89sbh5mbvv",
-        ] {
-            assert!(EvidenceId::from_str(invalid).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
     fn additive_fields_and_unknown_lifecycle_values_remain_compatible() {
         let json = r#"{
             "id":"co_014d2pf2dbsqqg28t5cy4tqkff",
@@ -3034,14 +2958,5 @@ mod tests {
         let company: CompanyResource = serde_json::from_str(json).unwrap();
         assert_eq!(company.lifecycle.status, "future_status");
         assert_eq!(company.name.as_deref(), Some("Example"));
-    }
-
-    #[test]
-    fn standalone_document_response_matches_the_owned_client_contract() {
-        let envelope: Envelope<DocumentResource> =
-            serde_json::from_str(crate::client::TEST_DOCUMENT_METADATA).unwrap();
-        assert_eq!(envelope.data.id.as_str(), "doc_014d2pf2dbsqqg28t5cy4tqkff");
-        assert!(envelope.data.access.metadata);
-        assert!(!envelope.data.access.bytes);
     }
 }

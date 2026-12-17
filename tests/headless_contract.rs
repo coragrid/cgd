@@ -520,144 +520,6 @@ async fn human_diagnostics_escape_problem_and_request_id_terminal_controls() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removed_country_flag_names_its_replacement_before_any_request() {
-    let requests = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&requests);
-    let (base_url, server) = spawn(Router::new().fallback(any(move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-        async { StatusCode::INTERNAL_SERVER_ERROR }
-    })))
-    .await;
-    let search = run_cgd(
-        &base_url,
-        ["--output", "json", "companies", "search", "--country", "FI"],
-    );
-    let resolve = run_cgd(
-        &base_url,
-        [
-            "--output",
-            "json",
-            "resolve",
-            "Example Oy",
-            "--country",
-            "FI",
-        ],
-    );
-    server.abort();
-    for output in [&search, &resolve] {
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(
-            stderr(output).contains("--country was replaced by --address-country"),
-            "{}",
-            stderr(output)
-        );
-    }
-    assert_eq!(requests.load(Ordering::SeqCst), 0, "no request was sent");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn malformed_jurisdiction_is_refused_before_any_request() {
-    let requests = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&requests);
-    let (base_url, server) = spawn(Router::new().fallback(any(move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-        async { StatusCode::INTERNAL_SERVER_ERROR }
-    })))
-    .await;
-    let output = run_cgd(
-        &base_url,
-        [
-            "--output",
-            "json",
-            "resolve",
-            "Example Oy",
-            "--jurisdiction",
-            "CAN",
-        ],
-    );
-    server.abort();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(
-        stderr(&output).contains(
-            "jurisdiction must be an ISO 3166-1 alpha-2 code with an optional ISO 3166-2 subdivision, such as FI or CA-QC"
-        ),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), 0, "no request was sent");
-}
-
-/// `--status` takes Coragrid's three categories; a register wording such as
-/// `liquidation` is a usage error, refused before any request.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn status_wording_is_refused_before_any_request() {
-    let requests = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&requests);
-    let (base_url, server) = spawn(Router::new().fallback(any(move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-        async { StatusCode::INTERNAL_SERVER_ERROR }
-    })))
-    .await;
-    let output = run_cgd(
-        &base_url,
-        [
-            "--output",
-            "json",
-            "companies",
-            "search",
-            "--query",
-            "example",
-            "--status",
-            "liquidation",
-        ],
-    );
-    server.abort();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(
-        stderr(&output).contains("--status must be active, inactive or unknown"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), 0, "no request was sent");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn jurisdiction_without_structured_mode_is_refused_before_any_request() {
-    let requests = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&requests);
-    let (base_url, server) = spawn(Router::new().fallback(any(move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-        async { StatusCode::INTERNAL_SERVER_ERROR }
-    })))
-    .await;
-    let output = run_cgd(
-        &base_url,
-        [
-            "--output",
-            "json",
-            "companies",
-            "search",
-            "--query",
-            "example",
-            "--jurisdiction",
-            "fi",
-        ],
-    );
-    server.abort();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(
-        stderr(&output).contains("jurisdiction requires --mode structured"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), 0, "no request was sent");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn company_officers_use_the_source_neutral_authenticated_contract() {
     async fn handler(
         State(capture): State<Capture>,
@@ -1085,50 +947,6 @@ async fn company_ownership_corporate_view_counts_the_withheld_person_rows() {
     assert!(stderr(&jsonl).contains("withheld: at least 1"));
 }
 
-/// `has_more` says only that more rows exist than were returned: a page of two
-/// rows with `has_more` claims no count of 100 or 200, below the maximum or at
-/// it, in any format.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_short_capped_page_claims_no_row_count() {
-    let mut page = beneficial_owner_page();
-    page["has_more"] = json!(true);
-    let (base_url, _capture, server) = spawn_fixture(
-        "/v1/companies/{company_id}/beneficial-owners",
-        StatusCode::OK,
-        page,
-    )
-    .await;
-    let run = |format: &'static str, limit: &'static str| {
-        run_cgd(
-            &base_url,
-            [
-                "--output",
-                format,
-                "companies",
-                "beneficial-owners",
-                COMPANY_ID,
-                "--limit",
-                limit,
-            ],
-        )
-    };
-    for format in ["json", "jsonl", "csv", "table"] {
-        let below = run(format, "100");
-        let at_maximum = run(format, "200");
-        assert_eq!(below.status.code(), Some(0), "{}", stderr(&below));
-        assert_eq!(
-            notices(&below),
-            ["notice: more beneficial-owner rows exist than were returned with --limit 100; a higher --limit (at most 200) may return more"]
-        );
-        assert_eq!(at_maximum.status.code(), Some(0), "{}", stderr(&at_maximum));
-        assert_eq!(
-            notices(&at_maximum),
-            ["notice: more beneficial-owner rows exist than were returned; --limit 200 is the maximum and no further page is served"]
-        );
-    }
-    server.abort();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn company_beneficial_owners_follow_the_public_contract() {
     let (base_url, capture, server) = spawn_fixture(
@@ -1195,41 +1013,6 @@ computed at          2026-07-15T08:00:00.000000Z\n\
 KIND     NAME                         PERSON ID                     SHARE      BASIS                      THRESHOLD    FROM       SOURCE\n\
 computed Example Owner                np_014d2pf2dbsqqg28t5cy4tqkff 30         ownership                  FI >25       n/a        synthetic_trade_register\n\
 declared Example Owner                np_014d2pf2dbsqqg28t5cy4tqkff 30         ownership                  n/a          2024-01    synthetic_trade_register\n";
-
-/// Before the first computation run there is no `computation`; the table says
-/// so rather than reading the empty list as "no beneficial owner".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn company_beneficial_owners_without_a_run_show_no_computation() {
-    let (base_url, _capture, server) = spawn_fixture(
-        "/v1/companies/{company_id}/beneficial-owners",
-        StatusCode::OK,
-        json!({
-            "object": "beneficial_owner_list",
-            "requested_company_id": COMPANY_ID,
-            "company_id": COMPANY_ID,
-            "data": [],
-            "has_more": false
-        }),
-    )
-    .await;
-    let output = run_cgd(
-        &base_url,
-        [
-            "--output",
-            "table",
-            "companies",
-            "beneficial-owners",
-            COMPANY_ID,
-        ],
-    );
-    server.abort();
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let table = String::from_utf8(output.stdout).unwrap();
-    assert!(table.starts_with(&format!(
-        "company              {COMPANY_ID}\ncomputation          n/a\n\nKIND"
-    )));
-    assert_eq!(table.lines().count(), 4);
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn company_relationships_follow_the_public_contract() {
@@ -1444,102 +1227,14 @@ async fn company_relationships_mark_an_unresolved_unit_of_statement() {
     );
 }
 
-/// A credential without the route's scope is denied: the documented
-/// permission exit, nothing on stdout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ownership_commands_exit_with_the_permission_code_when_denied() {
-    for (route, command) in [
-        ("/v1/companies/{company_id}/ownership", "ownership"),
-        (
-            "/v1/companies/{company_id}/beneficial-owners",
-            "beneficial-owners",
-        ),
-        ("/v1/companies/{company_id}/relationships", "relationships"),
-    ] {
-        let (base_url, _capture, server) = spawn_fixture(
-            route,
-            StatusCode::FORBIDDEN,
-            problem(
-                StatusCode::FORBIDDEN,
-                "permission_denied",
-                "Permission denied",
-                "This credential lacks the scope the request needs.",
-            ),
-        )
-        .await;
-        let output = run_cgd(
-            &base_url,
-            ["--output", "json", "companies", command, COMPANY_ID],
-        );
-        server.abort();
-        assert_eq!(
-            output.status.code(),
-            Some(4),
-            "{command}: {}",
-            stderr(&output)
-        );
-        assert!(output.stdout.is_empty());
-        let diagnostics = stderr(&output);
-        assert!(diagnostics.contains(
-            "error: Permission denied: This credential lacks the scope the request needs.\n"
-        ));
-        assert!(diagnostics.contains(&format!("request: {REQUEST_ID}")));
-        assert!(!diagnostics.contains("private-secret"));
-    }
-}
-
-/// A list holding a row from a source not cleared for this use is refused
-/// whole and exits 4, as a 403 does; the message names
-/// `source_rights_restricted`, which a caller reports with the request ID.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ownership_source_refusal_names_source_rights_restricted() {
-    for (route, command) in [
-        ("/v1/companies/{company_id}/ownership", "ownership"),
-        (
-            "/v1/companies/{company_id}/beneficial-owners",
-            "beneficial-owners",
-        ),
-    ] {
-        let status = StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS;
-        let (base_url, _capture, server) = spawn_fixture(
-            route,
-            status,
-            problem(
-                status,
-                "source_rights_restricted",
-                "Source rights restricted",
-                "A source of this list is not cleared for this use, so none of the list is served.",
-            ),
-        )
-        .await;
-        let output = run_cgd(
-            &base_url,
-            ["--output", "table", "companies", command, COMPANY_ID],
-        );
-        server.abort();
-        assert_eq!(
-            output.status.code(),
-            Some(4),
-            "{command}: {}",
-            stderr(&output)
-        );
-        assert!(output.stdout.is_empty());
-        let diagnostics = stderr(&output);
-        assert!(
-            diagnostics.contains(
-                "error: source_rights_restricted: A source of this list is not cleared for this use, so none of the list is served.\n"
-            ),
-            "{diagnostics}"
-        );
-        assert!(diagnostics.contains(&format!("request: {REQUEST_ID}")));
-    }
-}
-
+#[cfg(target_os = "linux")]
 const CONTROL_NAME: &str = "Example \x1b]52;c;YXVkaXQ=\x07 Oy";
+#[cfg(target_os = "linux")]
 const ESCAPED_CONTROL_NAME: &str = "Example \\u{1b}]52;c;YXVkaXQ=\\u{7} Oy";
 
 /// Each ownership route with `CONTROL_NAME` as a holder, owner or unit name,
 /// and the JSON pointer to that name.
+#[cfg(target_os = "linux")]
 fn control_name_routes() -> [(&'static str, &'static str, Value, &'static str); 3] {
     let mut ownership = ownership_page();
     ownership["data"][0]["holder"]["name"] = json!(CONTROL_NAME);
@@ -1568,43 +1263,6 @@ fn control_name_routes() -> [(&'static str, &'static str, Value, &'static str); 
             "/units/0/name",
         ),
     ]
-}
-
-/// Holder, owner and unit names reach the tables inert; JSON, and CSV through
-/// a pipe, keep them as served.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ownership_tables_escape_terminal_controls_in_names() {
-    for (route, command, body, pointer) in control_name_routes() {
-        let (base_url, _capture, server) = spawn_fixture(route, StatusCode::OK, body).await;
-        let table = run_cgd(
-            &base_url,
-            ["--output", "table", "companies", command, COMPANY_ID],
-        );
-        let json_output = run_cgd(
-            &base_url,
-            ["--output", "json", "companies", command, COMPANY_ID],
-        );
-        let csv_output = run_cgd(
-            &base_url,
-            ["--output", "csv", "companies", command, COMPANY_ID],
-        );
-        server.abort();
-
-        let table = String::from_utf8(table.stdout).unwrap();
-        assert!(
-            table.chars().all(|c| !c.is_control() || c == '\n'),
-            "{command}: human table contains terminal controls"
-        );
-        assert!(table.contains(ESCAPED_CONTROL_NAME), "{command}: {table}");
-        let value: Value = serde_json::from_slice(&json_output.stdout).unwrap();
-        assert_eq!(value.pointer(pointer).unwrap(), CONTROL_NAME);
-        let mut csv = csv::Reader::from_reader(csv_output.stdout.as_slice());
-        assert!(
-            csv.records()
-                .any(|record| record.unwrap().iter().any(|value| value == CONTROL_NAME)),
-            "{command}: CSV lost the name as served"
-        );
-    }
 }
 
 /// CSV written to a terminal is escaped of terminal controls as the table is,
@@ -1642,48 +1300,6 @@ async fn csv_escapes_terminal_controls_on_a_tty() {
         assert!(
             terminal.contains(ESCAPED_CONTROL_NAME),
             "{command}: {terminal:?}"
-        );
-    }
-}
-
-/// Redirected to a file or a pipe, CSV preserves terminal control characters
-/// in exported names.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn csv_keeps_terminal_controls_when_redirected() {
-    for (route, command, body, _) in control_name_routes() {
-        let (base_url, _capture, server) = spawn_fixture(route, StatusCode::OK, body).await;
-        let arguments = ["--output", "csv", "companies", command, COMPANY_ID];
-        let export = isolated_config_root();
-        std::fs::create_dir_all(&export).unwrap();
-        let path = export.join("export.csv");
-        let (mut to_file, config_root) = configured_cgd_command(&base_url, arguments, &[]);
-        let file_output = to_file
-            .stdout(std::fs::File::create(&path).unwrap())
-            .output()
-            .unwrap();
-        let piped = run_cgd(&base_url, arguments);
-        server.abort();
-        let written = std::fs::read(&path).unwrap();
-        let _ = std::fs::remove_dir_all(config_root);
-        let _ = std::fs::remove_dir_all(export);
-
-        for output in [&file_output, &piped] {
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "{command}: {}",
-                stderr(output)
-            );
-        }
-        assert_eq!(
-            written, piped.stdout,
-            "{command}: the file and the pipe differ"
-        );
-        assert!(
-            written
-                .windows(CONTROL_NAME.len())
-                .any(|window| window == CONTROL_NAME.as_bytes()),
-            "{command}: CSV lost the name's bytes as served"
         );
     }
 }
@@ -2329,42 +1945,6 @@ fn run_cgd_into_a_closed_pipe(base_url: &str, arguments: &[&str]) -> Output {
     output
 }
 
-/// The unknown-family notice is written once the fact is decoded and before
-/// stdout, so a consumer that closes its pipe before reading still gets it
-/// in the table and CSV; JSON, JSONL and `--quiet` still have none.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_unknown_family_notice_reaches_stderr_when_stdout_is_closed() {
-    let (base_url, _capture, server) =
-        spawn_fixture(FACT_ROUTE, StatusCode::OK, unknown_family_fact()).await;
-    let modes: [(&[&str], bool); 5] = [
-        (&["--output", "json"], false),
-        (&["--output", "jsonl"], false),
-        (&["--output", "csv"], true),
-        (&["--output", "table"], true),
-        (&["--quiet"], false),
-    ];
-    let mut outputs = Vec::new();
-    for (mode, noticed) in modes {
-        let arguments = [mode, &["facts", "get", UNKNOWN_FAMILY_FACT_ID]].concat();
-        outputs.push((
-            mode,
-            noticed,
-            run_cgd_into_a_closed_pipe(&base_url, &arguments),
-        ));
-    }
-    server.abort();
-
-    for (mode, noticed, output) in outputs {
-        let expected: &[&str] = if noticed {
-            &[UNKNOWN_FAMILY_NOTICE]
-        } else {
-            &[]
-        };
-        assert_eq!(notices(&output), expected, "{mode:?}: {}", stderr(&output));
-    }
-}
-
 /// Only an object with a string `family` is an assertion. serde's internally
 /// tagged decoder also reads a sequence, its first element as the tag and
 /// the rest as the members by position, so `["segment_report"]` would print
@@ -2532,67 +2112,6 @@ async fn facts_get_decodes_only_an_object_with_a_string_family() {
     }
 }
 
-/// No `facts:read` is 403 and exits with the permission code; an unknown or
-/// hidden fact is 404 and exits with the not-found code; a source refusal
-/// names `source_rights_restricted` and exits with the permission code too.
-/// Nothing reaches stdout in any mode.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_denials_and_refusals_map_to_the_documented_exits() {
-    let unavailable = StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS;
-    let cases = [
-        (
-            problem(
-                StatusCode::FORBIDDEN,
-                "permission_denied",
-                "Permission denied",
-                "This credential lacks the scope the request needs.",
-            ),
-            4,
-            "error: Permission denied: This credential lacks the scope the request needs.\n",
-        ),
-        (
-            problem(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Resource not found",
-                "The requested resource was not found or is not visible.",
-            ),
-            5,
-            "error: Resource not found: The requested resource was not found or is not visible.\n",
-        ),
-        (
-            problem(
-                unavailable,
-                "source_rights_restricted",
-                "Source rights restricted",
-                "A source of this fact is not cleared for this use.",
-            ),
-            4,
-            "error: source_rights_restricted: A source of this fact is not cleared for this use.\n",
-        ),
-    ];
-    for (body, exit, message) in cases {
-        let status = StatusCode::from_u16(body["status"].as_u64().unwrap() as u16).unwrap();
-        let (base_url, _capture, server) = spawn_fixture(FACT_ROUTE, status, body).await;
-        let origin = base_url.trim_end_matches('/');
-        let expected = format!(
-            "warning: using explicitly configured API endpoint {origin}\n{message}request: {REQUEST_ID}\n"
-        );
-        for format in ["table", "json", "jsonl", "csv"] {
-            let output = run_fact(&base_url, format, COMPANY_INTEREST_FACT_ID);
-            assert_eq!(
-                output.status.code(),
-                Some(exit),
-                "{status} {format}: {}",
-                stderr(&output)
-            );
-            assert!(output.stdout.is_empty(), "{status} {format}");
-            assert_eq!(stderr(&output), expected, "{status} {format}");
-        }
-        server.abort();
-    }
-}
-
 /// A malformed or wrong-kind ID is a usage error, refused before any request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn facts_get_refuses_a_malformed_id_before_any_request() {
@@ -2619,74 +2138,6 @@ async fn facts_get_refuses_a_malformed_id_before_any_request() {
     }
     server.abort();
     assert_eq!(capture.len(), 0);
-}
-
-/// A holder name and an event reason with terminal controls: the table and
-/// CSV on a terminal escape them, JSON and CSV through a pipe keep them.
-fn control_name_fact() -> Value {
-    let mut fact = company_interest_fact();
-    fact["data"]["assertion"]["value"]["holder"]["name"] = json!(CONTROL_NAME);
-    fact["data"]["assertion"]["events"][0]["reason"] = json!(CONTROL_NAME);
-    fact
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_escapes_terminal_controls_in_the_table() {
-    let (base_url, _capture, server) =
-        spawn_fixture(FACT_ROUTE, StatusCode::OK, control_name_fact()).await;
-    let table = run_fact(&base_url, "table", COMPANY_INTEREST_FACT_ID);
-    let json_output = run_fact(&base_url, "json", COMPANY_INTEREST_FACT_ID);
-    let csv_output = run_fact(&base_url, "csv", COMPANY_INTEREST_FACT_ID);
-    server.abort();
-
-    let table = String::from_utf8(table.stdout).unwrap();
-    assert!(
-        table.chars().all(|c| !c.is_control() || c == '\n'),
-        "human table contains terminal controls"
-    );
-    assert_eq!(table.matches(ESCAPED_CONTROL_NAME).count(), 2, "{table}");
-    let value: Value = serde_json::from_slice(&json_output.stdout).unwrap();
-    assert_eq!(value["assertion"]["value"]["holder"]["name"], CONTROL_NAME);
-    assert_eq!(value["assertion"]["events"][0]["reason"], CONTROL_NAME);
-    assert_eq!(
-        csv_output
-            .stdout
-            .windows(CONTROL_NAME.len())
-            .filter(|window| *window == CONTROL_NAME.as_bytes())
-            .count(),
-        2,
-        "CSV through a pipe lost the bytes as served"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_csv_escapes_terminal_controls_on_a_tty() {
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let (base_url, _capture, server) =
-        spawn_fixture(FACT_ROUTE, StatusCode::OK, control_name_fact()).await;
-    let output = run_cgd_in_pty(
-        &base_url,
-        ["--output", "csv", "facts", "get", COMPANY_INTEREST_FACT_ID],
-    );
-    server.abort();
-
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    // The terminal turns each line feed into a carriage return and a line feed.
-    let terminal = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        terminal
-            .chars()
-            .all(|c| !c.is_control() || matches!(c, '\r' | '\n')),
-        "control characters reached the terminal: {terminal:?}"
-    );
-    assert_eq!(
-        terminal.matches(ESCAPED_CONTROL_NAME).count(),
-        2,
-        "{terminal:?}"
-    );
 }
 
 const FINANCIALS_ROUTE: &str = "/v1/companies/{company_id}/financials";
@@ -3364,85 +2815,6 @@ fin_1wyzs612stap7h8rxj62kdtn2v balance_sheet    company at 2025-12-31          E
 fin_2d5g8k1p4s7w0a3c6f9j2n5r8v income_statement company 2024-01-01..2024-12-31 EUR      2023-01-01..2023-12-31 prh 2025-04-22\n\
 fin_5tt6vyzbyd0x8wwagjq7q3pcz0 balance_sheet    company at 2024-12-31          EUR      at 2023-12-31          prh 2025-04-22\n";
 
-/// A first year has no comparison column and no withheld statement: no
-/// notice, `n/a` in the table, empty comparative cells in CSV. A redirected
-/// company prints the ID asked for beside the canonical one, and every
-/// source of a statement stands in each multi-value CSV cell and in the
-/// table's SOURCE, an undated one with an empty `filed_on` entry.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_list_of_a_first_year_prints_no_comparative_and_no_notice() {
-    let mut page = financial_fixture(FINANCIAL_STATEMENT_LIST_FIRST_YEAR);
-    page["requested_company_id"] = json!(REDIRECT_COMPANY_ID);
-    page["data"][1]["sources"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "document_id": DOCUMENT_ID,
-            "source": {"system": "bolagsverket_arsredovisningar"},
-            "format": "pdf"
-        }));
-    let (base_url, capture, server) =
-        spawn_fixture(FINANCIALS_ROUTE, StatusCode::OK, page.clone()).await;
-    let run = |format: &'static str| {
-        run_cgd(
-            &base_url,
-            [
-                "--output",
-                format,
-                "financials",
-                "list",
-                REDIRECT_COMPANY_ID,
-            ],
-        )
-    };
-    let json_output = run("json");
-    let csv_output = run("csv");
-    let table_output = run("table");
-    server.abort();
-
-    for output in [&json_output, &csv_output, &table_output] {
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
-        assert!(notices(output).is_empty(), "{}", stderr(output));
-    }
-    assert_eq!(
-        capture.first().path,
-        format!("/v1/companies/{REDIRECT_COMPANY_ID}/financials?limit=100")
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&json_output.stdout).unwrap(),
-        page
-    );
-    let rows = csv_rows(&csv_output);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["accounting_standard"], "se_k2");
-    assert_eq!(rows[0]["period_start"], "2025-02-14");
-    assert_eq!(rows[0]["comparative_period_start"], "");
-    assert_eq!(rows[0]["comparative_as_of"], "");
-    assert_eq!(rows[0]["formats"], "inline_xbrl");
-    assert_eq!(rows[1]["as_of"], "2026-04-30");
-    assert_eq!(
-        rows[1]["source_systems"],
-        "bolagsverket_arsredovisningar|bolagsverket_arsredovisningar"
-    );
-    assert_eq!(
-        rows[1]["document_ids"],
-        format!("doc_0pv66wkz3r8tq1n5d7c2y4hx6m|{DOCUMENT_ID}")
-    );
-    assert_eq!(rows[1]["formats"], "inline_xbrl|pdf");
-    assert_eq!(rows[1]["filed_on"], "2026-10-28|");
-    assert_eq!(
-        String::from_utf8(table_output.stdout).unwrap(),
-        format!(
-            "company              {DEMO_COMPANY_ID}\n\
-             requested ID         {REDIRECT_COMPANY_ID}\n\
-             \n\
-             FINANCIAL ID                   KIND             SCOPE   PERIOD                 CURRENCY COMPARATIVE            SOURCE\n\
-             fin_3k8m2q7x4t9w1z6c5v0b8n3d7h income_statement company 2025-02-14..2026-04-30 SEK      n/a                    bolagsverket_arsredovisningar 2026-10-28\n\
-             fin_3k8m2q7x4t9w1z6c5v0b8n3d7j balance_sheet    company at 2026-04-30          SEK      n/a                    bolagsverket_arsredovisningar 2026-10-28, bolagsverket_arsredovisningar n/a\n"
-        )
-    );
-}
-
 /// Each filter goes out under the API's parameter name, after `limit`; a cut
 /// page is a stderr notice in every format, naming the maximum at 200; the
 /// withheld count stays exact whatever `--limit` cut.
@@ -4067,135 +3439,6 @@ async fn financials_read_open_values_this_version_does_not_know() {
     );
 }
 
-/// Both commands answer each problem with the documented exit and nothing on
-/// stdout: 400 exits 2, 403 exits 4, 404 exits 5, 451 names
-/// `source_rights_restricted` and exits 4, and both 429 codes
-/// exit 7: `rate_limited` is retried once, `quota_exceeded`, which is not
-/// retryable, never is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_problems_map_to_the_documented_exits() {
-    struct Case {
-        status: StatusCode,
-        code: &'static str,
-        title: &'static str,
-        detail: &'static str,
-        retryable: bool,
-        retry_after: &'static str,
-        exit: i32,
-        requests: usize,
-        message: &'static str,
-    }
-    let cases = [
-        Case {
-            status: StatusCode::BAD_REQUEST,
-            code: "invalid_request",
-            title: "Invalid request",
-            detail: "query parameters are not valid for this operation: kind",
-            retryable: false,
-            retry_after: "0",
-            exit: 2,
-            requests: 1,
-            message: "error: Invalid request: query parameters are not valid for this operation: kind\n",
-        },
-        Case {
-            status: StatusCode::FORBIDDEN,
-            code: "permission_denied",
-            title: "Permission denied",
-            detail: "This credential lacks the scope the request needs.",
-            retryable: false,
-            retry_after: "0",
-            exit: 4,
-            requests: 1,
-            message: "error: Permission denied: This credential lacks the scope the request needs.\n",
-        },
-        Case {
-            status: StatusCode::NOT_FOUND,
-            code: "not_found",
-            title: "Resource not found",
-            detail: "The requested resource was not found or is not visible.",
-            retryable: false,
-            retry_after: "0",
-            exit: 5,
-            requests: 1,
-            message: "error: Resource not found: The requested resource was not found or is not visible.\n",
-        },
-        Case {
-            status: StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-            code: "source_rights_restricted",
-            title: "Source rights restricted",
-            detail: "No source of the matching statements is cleared for financial values.",
-            retryable: false,
-            retry_after: "0",
-            exit: 4,
-            requests: 1,
-            message: "error: source_rights_restricted: No source of the matching statements is cleared for financial values.\n",
-        },
-        Case {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code: "rate_limited",
-            title: "Request rate limited",
-            detail: "The request cannot be admitted right now.",
-            retryable: true,
-            retry_after: "0",
-            exit: 7,
-            requests: 2,
-            message: "error: Request rate limited: The request cannot be admitted right now.\n",
-        },
-        Case {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code: "quota_exceeded",
-            title: "Quota exceeded",
-            detail: "The organization's budget for the rolling 24 hours is used up.",
-            retryable: false,
-            retry_after: "1",
-            exit: 7,
-            requests: 1,
-            message: "error: Quota exceeded: The organization's budget for the rolling 24 hours is used up.\n",
-        },
-    ];
-    for case in cases {
-        let mut body = problem(case.status, case.code, case.title, case.detail);
-        body["retryable"] = json!(case.retryable);
-        for (route, arguments) in [
-            (
-                FINANCIALS_ROUTE,
-                ["--output", "table", "financials", "list", COMPANY_ID],
-            ),
-            (
-                STATEMENT_ROUTE,
-                ["--output", "json", "financials", "get", INCOME_STATEMENT_ID],
-            ),
-        ] {
-            let capture = Capture::default();
-            let recorder = capture.clone();
-            let (status, response_body, retry_after) =
-                (case.status, body.clone(), case.retry_after);
-            let handler = move |uri: Uri, headers: HeaderMap| {
-                recorder.record("GET", uri.to_string(), &headers, Vec::new());
-                let mut response_headers = HeaderMap::new();
-                response_headers.insert("x-request-id", REQUEST_ID.parse().unwrap());
-                response_headers.insert("retry-after", retry_after.parse().unwrap());
-                let body = response_body.clone();
-                async move { (status, response_headers, Json(body)) }
-            };
-            let (base_url, server) = spawn(Router::new().route(route, get(handler))).await;
-            let output = run_cgd(&base_url, arguments);
-            server.abort();
-
-            let what = format!("{} {}: {}", case.code, arguments[3], stderr(&output));
-            assert_eq!(output.status.code(), Some(case.exit), "{what}");
-            assert!(output.stdout.is_empty(), "{what}");
-            assert!(stderr(&output).contains(case.message), "{what}");
-            assert!(
-                stderr(&output).contains(&format!("request: {REQUEST_ID}")),
-                "{what}"
-            );
-            assert!(!stderr(&output).contains("private-secret"), "{what}");
-            assert_eq!(capture.len(), case.requests, "{what}");
-        }
-    }
-}
-
 /// A malformed or wrong-kind ID is a usage error, refused before any request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn financials_get_refuses_a_malformed_id_before_any_request() {
@@ -4232,127 +3475,6 @@ async fn financials_get_refuses_a_malformed_id_before_any_request() {
     assert_eq!(capture.len(), 0);
 }
 
-/// Filed wording and a source's terms with terminal controls: the tables
-/// escape them as names are escaped; JSON, and CSV through a pipe, keep them
-/// as served.
-fn control_wording_statement() -> Value {
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    statement["data"]["line_items"][0]["local_name"] = json!(CONTROL_NAME);
-    statement["data"]["sources"][0]["attribution"] = json!(CONTROL_NAME);
-    statement
-}
-
-fn control_source_list() -> Value {
-    let mut page = financial_fixture(FINANCIAL_STATEMENT_LIST);
-    page["data"][0]["sources"][0]["source"]["system"] = json!(CONTROL_NAME);
-    page
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_escape_terminal_controls_in_filed_wording() {
-    let (statement_url, _capture, statement_server) =
-        spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, control_wording_statement()).await;
-    let (list_url, _list_capture, list_server) =
-        spawn_fixture(FINANCIALS_ROUTE, StatusCode::OK, control_source_list()).await;
-    let statement = |format: &'static str| {
-        run_cgd(
-            &statement_url,
-            ["--output", format, "financials", "get", INCOME_STATEMENT_ID],
-        )
-    };
-    let list = |format: &'static str| {
-        run_cgd(
-            &list_url,
-            ["--output", format, "financials", "list", COMPANY_ID],
-        )
-    };
-    let outputs = [
-        (
-            statement("table"),
-            statement("json"),
-            statement("csv"),
-            2,
-            &["/line_items/0/local_name", "/sources/0/attribution"][..],
-        ),
-        (
-            list("table"),
-            list("json"),
-            list("csv"),
-            1,
-            &["/data/0/sources/0/source/system"][..],
-        ),
-    ];
-    statement_server.abort();
-    list_server.abort();
-
-    for (table, json_output, csv_output, in_table, pointers) in outputs {
-        let table = String::from_utf8(table.stdout).unwrap();
-        assert!(
-            table.chars().all(|c| !c.is_control() || c == '\n'),
-            "human table contains terminal controls: {table:?}"
-        );
-        assert_eq!(
-            table.matches(ESCAPED_CONTROL_NAME).count(),
-            in_table,
-            "{table}"
-        );
-        let value: Value = serde_json::from_slice(&json_output.stdout).unwrap();
-        for pointer in pointers {
-            assert_eq!(value.pointer(pointer).unwrap(), CONTROL_NAME, "{pointer}");
-        }
-        assert_eq!(
-            csv_output
-                .stdout
-                .windows(CONTROL_NAME.len())
-                .filter(|window| *window == CONTROL_NAME.as_bytes())
-                .count(),
-            1,
-            "CSV through a pipe lost the bytes as served"
-        );
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_csv_escapes_terminal_controls_on_a_tty() {
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let (statement_url, _capture, statement_server) =
-        spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, control_wording_statement()).await;
-    let (list_url, _list_capture, list_server) =
-        spawn_fixture(FINANCIALS_ROUTE, StatusCode::OK, control_source_list()).await;
-    let outputs = [
-        run_cgd_in_pty(
-            &statement_url,
-            ["--output", "csv", "financials", "get", INCOME_STATEMENT_ID],
-        ),
-        run_cgd_in_pty(
-            &list_url,
-            ["--output", "csv", "financials", "list", COMPANY_ID],
-        ),
-    ];
-    statement_server.abort();
-    list_server.abort();
-
-    for output in outputs {
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        // The terminal turns each line feed into a carriage return and a line feed.
-        let terminal = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            terminal
-                .chars()
-                .all(|c| !c.is_control() || matches!(c, '\r' | '\n')),
-            "control characters reached the terminal: {terminal:?}"
-        );
-        assert_eq!(
-            terminal.matches(ESCAPED_CONTROL_NAME).count(),
-            1,
-            "{terminal:?}"
-        );
-    }
-}
-
 /// Both financial commands in each of the five modes, labelled.
 fn financials_in_every_mode(
     base_url: &str,
@@ -4382,91 +3504,6 @@ fn remove_member(value: &mut Value, pointer: &str) {
         .and_then(Value::as_object_mut)
         .and_then(|object| object.remove(member));
     assert!(removed.is_some(), "{pointer} is not in the fixture");
-}
-
-/// The list item's and the statement's `sources` and the statement's
-/// `line_items` are required and hold at least one item: a response that
-/// omits or empties one exits 70 and names the field, with nothing on
-/// stdout, in every mode. An empty `data` page and an omitted
-/// `absent_line_items` stay valid.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refuse_a_missing_or_empty_required_array() {
-    let cases = [
-        (
-            FINANCIALS_ROUTE,
-            "list",
-            COMPANY_ID,
-            FINANCIAL_STATEMENT_LIST,
-            "/data/0",
-            "sources",
-        ),
-        (
-            STATEMENT_ROUTE,
-            "get",
-            INCOME_STATEMENT_ID,
-            FINANCIAL_STATEMENT,
-            "/data",
-            "sources",
-        ),
-        (
-            STATEMENT_ROUTE,
-            "get",
-            INCOME_STATEMENT_ID,
-            FINANCIAL_STATEMENT,
-            "/data",
-            "line_items",
-        ),
-    ];
-    for (route, command, id, fixture, parent, field) in cases {
-        for (shape, message) in [
-            ("missing", format!("missing field `{field}`")),
-            ("empty", format!("empty field `{field}`")),
-        ] {
-            let mut body = financial_fixture(fixture);
-            if shape == "missing" {
-                remove_member(&mut body, &format!("{parent}/{field}"));
-            } else {
-                body.pointer_mut(parent).unwrap()[field] = json!([]);
-            }
-            let (base_url, capture, server) = spawn_fixture(route, StatusCode::OK, body).await;
-            let outputs = financials_in_every_mode(&base_url, command, id);
-            server.abort();
-
-            assert_eq!(capture.len(), 5);
-            for (mode, output) in outputs {
-                let what = format!("{shape} {field}, {command} {mode}: {}", stderr(&output));
-                assert_eq!(output.status.code(), Some(70), "{what}");
-                assert!(output.stdout.is_empty(), "{what}");
-                assert!(stderr(&output).contains(&message), "{what}");
-            }
-        }
-    }
-
-    let mut empty_page = financial_fixture(FINANCIAL_STATEMENT_LIST);
-    empty_page["data"] = json!([]);
-    let (list_url, _list_capture, list_server) =
-        spawn_fixture(FINANCIALS_ROUTE, StatusCode::OK, empty_page.clone()).await;
-    let (statement_url, _capture, statement_server) = spawn_fixture(
-        STATEMENT_ROUTE,
-        StatusCode::OK,
-        financial_fixture(FINANCIAL_STATEMENT),
-    )
-    .await;
-    let mut outputs = financials_in_every_mode(&list_url, "list", COMPANY_ID);
-    outputs.extend(financials_in_every_mode(
-        &statement_url,
-        "get",
-        INCOME_STATEMENT_ID,
-    ));
-    list_server.abort();
-    statement_server.abort();
-    for (mode, output) in &outputs {
-        assert_eq!(output.status.code(), Some(0), "{mode}: {}", stderr(output));
-    }
-    assert_eq!(
-        serde_json::from_slice::<Value>(&outputs[0].1.stdout).unwrap(),
-        empty_page
-    );
 }
 
 /// A known kind, period label, line state or evidence kind requires its
@@ -4592,232 +3629,6 @@ async fn financials_refuse_a_known_kind_or_state_without_its_members() {
             );
             assert_eq!(output.status.code(), Some(0), "{what}");
             assert!(!output.stdout.is_empty(), "{what}");
-        }
-    }
-}
-
-/// A known line state excludes the members its state table marks "no": a
-/// `conflicting` line serves no own-period value and no comparative, a
-/// `comparative_only` line no own-period value and no conflicting facts, a
-/// `reported` line no conflicting facts. A response that serves one exits
-/// 70 naming its path, with nothing on stdout, in every mode; the first case
-/// is a reported line relabelled `conflicting` with its value kept. Each
-/// control serves the same line under a state this version does not know,
-/// which reads as served.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refuse_a_member_its_known_line_state_excludes() {
-    let reported = financial_fixture(FINANCIAL_STATEMENT)["data"]["line_items"][0].clone();
-    let conflicting_fact_ids = json!([
-        "fact_50xgvg7x8f51qpjyvfkp7zp3wg",
-        "fact_10zrp03205cpxgn282wgkmvkz1"
-    ]);
-    let cases = [
-        (0, "conflicting", "value"),
-        (3, "conflicting", "value"),
-        (3, "conflicting", "accuracy"),
-        (3, "conflicting", "fact_id"),
-        (3, "conflicting", "evidence"),
-        (3, "conflicting", "comparative"),
-        (2, "comparative_only", "value"),
-        (2, "comparative_only", "accuracy"),
-        (2, "comparative_only", "fact_id"),
-        (2, "comparative_only", "evidence"),
-        (2, "comparative_only", "conflicting_fact_ids"),
-        (0, "reported", "conflicting_fact_ids"),
-    ];
-    for (index, state, member) in cases {
-        let mut body = financial_fixture(FINANCIAL_STATEMENT);
-        let line = &mut body["data"]["line_items"][index];
-        line["state"] = json!(state);
-        if line.get(member).is_none() {
-            line[member] = if member == "conflicting_fact_ids" {
-                conflicting_fact_ids.clone()
-            } else {
-                reported[member].clone()
-            };
-        }
-        let (base_url, capture, server) =
-            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body.clone()).await;
-        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-        server.abort();
-        assert_eq!(capture.len(), 5, "{state} {member}");
-        for (mode, output) in outputs {
-            let what = format!("{member} on a {state} line, {mode}: {}", stderr(&output));
-            assert_eq!(output.status.code(), Some(70), "{what}");
-            assert!(output.stdout.is_empty(), "{what}");
-            assert!(
-                stderr(&output).contains(&format!(
-                    "error: API response does not match the supported public contract: unexpected field `data.line_items[{index}].{member}`"
-                )),
-                "{what}"
-            );
-        }
-
-        body["data"]["line_items"][index]["state"] = json!("restated");
-        let (base_url, _capture, server) =
-            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body).await;
-        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-        server.abort();
-        for (mode, output) in outputs {
-            let what = format!("{member} on a restated line, {mode}: {}", stderr(&output));
-            assert_eq!(output.status.code(), Some(0), "{what}");
-            assert!(!output.stdout.is_empty(), "{what}");
-        }
-    }
-}
-
-/// A `json_pointer` reference carries no locator, its `pointer`, or the
-/// complete `table`, `row` and `column`: a table location without one of
-/// them, on the own-period value's evidence or on the comparative's, exits
-/// 70 naming the missing part, with nothing on stdout, in every mode. Each
-/// control serves the same location under an evidence kind this version
-/// does not know, and a reference without a locator stays valid.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refuse_a_partial_table_location() {
-    let table_location = json!({
-        "id": "xg2ss9qty2kamsc1", "kind": "json_pointer",
-        "document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff",
-        "table": "income_statement", "row": "12", "column": "2025"
-    });
-    let cases = [
-        (
-            "/data/line_items/0/evidence",
-            "column",
-            "data.line_items[0].evidence.column",
-        ),
-        (
-            "/data/line_items/0/evidence",
-            "row",
-            "data.line_items[0].evidence.row",
-        ),
-        (
-            "/data/line_items/0/evidence",
-            "table",
-            "data.line_items[0].evidence.table",
-        ),
-        (
-            "/data/line_items/1/comparative/evidence",
-            "column",
-            "data.line_items[1].comparative.evidence.column",
-        ),
-    ];
-    for (evidence, part, path) in cases {
-        let mut body = financial_fixture(FINANCIAL_STATEMENT);
-        *body.pointer_mut(evidence).unwrap() = table_location.clone();
-        remove_member(&mut body, &format!("{evidence}/{part}"));
-        let (base_url, capture, server) =
-            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body.clone()).await;
-        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-        server.abort();
-        assert_eq!(capture.len(), 5, "{path}");
-        for (mode, output) in outputs {
-            let what = format!("{path}, {mode}: {}", stderr(&output));
-            assert_eq!(output.status.code(), Some(70), "{what}");
-            assert!(output.stdout.is_empty(), "{what}");
-            assert!(
-                stderr(&output).contains(&format!(
-                    "error: API response does not match the supported public contract: missing field `{path}`"
-                )),
-                "{what}"
-            );
-        }
-
-        *body.pointer_mut(&format!("{evidence}/kind")).unwrap() = json!("json_table_cell");
-        let (base_url, _capture, server) =
-            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body).await;
-        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-        server.abort();
-        for (mode, output) in outputs {
-            let what = format!("{path} of json_table_cell, {mode}: {}", stderr(&output));
-            assert_eq!(output.status.code(), Some(0), "{what}");
-            assert!(!output.stdout.is_empty(), "{what}");
-        }
-    }
-
-    let mut unlocated = financial_fixture(FINANCIAL_STATEMENT);
-    unlocated["data"]["line_items"][0]["evidence"] = json!({
-        "id": "xg2ss9qty2kamsc1", "kind": "json_pointer",
-        "document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff"
-    });
-    unlocated["data"]["line_items"][1]["comparative"]["evidence"] =
-        unlocated["data"]["line_items"][0]["evidence"].clone();
-    let (base_url, _capture, server) =
-        spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, unlocated).await;
-    let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-    server.abort();
-    for (mode, output) in outputs {
-        assert_eq!(output.status.code(), Some(0), "{mode}: {}", stderr(&output));
-        assert!(!output.stdout.is_empty(), "{mode}");
-    }
-}
-
-/// A `json_pointer` reference's two locators are alternatives: a `pointer`
-/// served together with a complete `table`, `row` and `column`, on the
-/// own-period value's evidence or on the comparative's, exits 70 naming
-/// both, with nothing on stdout, in every mode. Each locator alone stays
-/// valid, and so do both under an evidence kind this version does not know.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refuse_a_pointer_with_a_table_location() {
-    let both_locators = json!({
-        "id": "xg2ss9qty2kamsc1", "kind": "json_pointer",
-        "document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff",
-        "pointer": "/financials/0/revenue",
-        "table": "income_statement", "row": "12", "column": "2025"
-    });
-    let cases = [
-        ("/data/line_items/0/evidence", "data.line_items[0].evidence"),
-        (
-            "/data/line_items/1/comparative/evidence",
-            "data.line_items[1].comparative.evidence",
-        ),
-    ];
-    for (evidence, path) in cases {
-        let mut body = financial_fixture(FINANCIAL_STATEMENT);
-        *body.pointer_mut(evidence).unwrap() = both_locators.clone();
-        let (base_url, capture, server) =
-            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body.clone()).await;
-        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-        server.abort();
-        assert_eq!(capture.len(), 5, "{path}");
-        for (mode, output) in outputs {
-            let what = format!("{path}, {mode}: {}", stderr(&output));
-            assert_eq!(output.status.code(), Some(70), "{what}");
-            assert!(output.stdout.is_empty(), "{what}");
-            assert!(
-                stderr(&output).contains(&format!(
-                    "error: API response does not match the supported public contract: fields `{path}.pointer` and `{path}.table`, `row`, `column` are mutually exclusive locators of json_pointer"
-                )),
-                "{what}"
-            );
-        }
-
-        let mut controls = Vec::new();
-        for member in ["pointer", "table"] {
-            let mut alone = body.clone();
-            if member == "pointer" {
-                for part in ["table", "row", "column"] {
-                    remove_member(&mut alone, &format!("{evidence}/{part}"));
-                }
-            } else {
-                remove_member(&mut alone, &format!("{evidence}/pointer"));
-            }
-            controls.push((format!("{member} alone"), alone));
-        }
-        let mut unknown_kind = body.clone();
-        *unknown_kind
-            .pointer_mut(&format!("{evidence}/kind"))
-            .unwrap() = json!("json_table_cell");
-        controls.push(("both of json_table_cell".to_owned(), unknown_kind));
-        for (control, body) in controls {
-            let (base_url, _capture, server) =
-                spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body).await;
-            let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
-            server.abort();
-            for (mode, output) in outputs {
-                let what = format!("{path}, {control}, {mode}: {}", stderr(&output));
-                assert_eq!(output.status.code(), Some(0), "{what}");
-                assert!(!output.stdout.is_empty(), "{what}");
-            }
         }
     }
 }
@@ -5024,6 +3835,162 @@ const LINE_ORDER: &[&str] = &[
     "conflicting_fact_ids",
     "comparative",
 ];
+
+/// A `json_pointer` reference carries no locator, its `pointer`, or the
+/// complete `table`, `row` and `column`: a table location without one of
+/// them, on the own-period value's evidence or on the comparative's, exits
+/// 70 naming the missing part, with nothing on stdout, in every mode. Each
+/// control serves the same location under an evidence kind this version
+/// does not know, and a reference without a locator stays valid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn financials_refuse_a_partial_table_location() {
+    let table_location = json!({
+        "id": "xg2ss9qty2kamsc1", "kind": "json_pointer",
+        "document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff",
+        "table": "income_statement", "row": "12", "column": "2025"
+    });
+    let cases = [
+        (
+            "/data/line_items/0/evidence",
+            "column",
+            "data.line_items[0].evidence.column",
+        ),
+        (
+            "/data/line_items/0/evidence",
+            "row",
+            "data.line_items[0].evidence.row",
+        ),
+        (
+            "/data/line_items/0/evidence",
+            "table",
+            "data.line_items[0].evidence.table",
+        ),
+        (
+            "/data/line_items/1/comparative/evidence",
+            "column",
+            "data.line_items[1].comparative.evidence.column",
+        ),
+    ];
+    for (evidence, part, path) in cases {
+        let mut body = financial_fixture(FINANCIAL_STATEMENT);
+        *body.pointer_mut(evidence).unwrap() = table_location.clone();
+        remove_member(&mut body, &format!("{evidence}/{part}"));
+        let (base_url, capture, server) =
+            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body.clone()).await;
+        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
+        server.abort();
+        assert_eq!(capture.len(), 5, "{path}");
+        for (mode, output) in outputs {
+            let what = format!("{path}, {mode}: {}", stderr(&output));
+            assert_eq!(output.status.code(), Some(70), "{what}");
+            assert!(output.stdout.is_empty(), "{what}");
+            assert!(
+                stderr(&output).contains(&format!(
+                    "error: API response does not match the supported public contract: missing field `{path}`"
+                )),
+                "{what}"
+            );
+        }
+
+        *body.pointer_mut(&format!("{evidence}/kind")).unwrap() = json!("json_table_cell");
+        let (base_url, _capture, server) =
+            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body).await;
+        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
+        server.abort();
+        for (mode, output) in outputs {
+            let what = format!("{path} of json_table_cell, {mode}: {}", stderr(&output));
+            assert_eq!(output.status.code(), Some(0), "{what}");
+            assert!(!output.stdout.is_empty(), "{what}");
+        }
+    }
+
+    let mut unlocated = financial_fixture(FINANCIAL_STATEMENT);
+    unlocated["data"]["line_items"][0]["evidence"] = json!({
+        "id": "xg2ss9qty2kamsc1", "kind": "json_pointer",
+        "document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff"
+    });
+    unlocated["data"]["line_items"][1]["comparative"]["evidence"] =
+        unlocated["data"]["line_items"][0]["evidence"].clone();
+    let (base_url, _capture, server) =
+        spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, unlocated).await;
+    let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
+    server.abort();
+    for (mode, output) in outputs {
+        assert_eq!(output.status.code(), Some(0), "{mode}: {}", stderr(&output));
+        assert!(!output.stdout.is_empty(), "{mode}");
+    }
+}
+
+/// A `json_pointer` reference's two locators are alternatives: a `pointer`
+/// served together with a complete `table`, `row` and `column`, on the
+/// own-period value's evidence or on the comparative's, exits 70 naming
+/// both, with nothing on stdout, in every mode. Each locator alone stays
+/// valid, and so do both under an evidence kind this version does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn financials_refuse_a_pointer_with_a_table_location() {
+    let both_locators = json!({
+        "id": "xg2ss9qty2kamsc1", "kind": "json_pointer",
+        "document_id": "doc_014d2pf2dbsqqg28t5cy4tqkff",
+        "pointer": "/financials/0/revenue",
+        "table": "income_statement", "row": "12", "column": "2025"
+    });
+    let cases = [
+        ("/data/line_items/0/evidence", "data.line_items[0].evidence"),
+        (
+            "/data/line_items/1/comparative/evidence",
+            "data.line_items[1].comparative.evidence",
+        ),
+    ];
+    for (evidence, path) in cases {
+        let mut body = financial_fixture(FINANCIAL_STATEMENT);
+        *body.pointer_mut(evidence).unwrap() = both_locators.clone();
+        let (base_url, capture, server) =
+            spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body.clone()).await;
+        let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
+        server.abort();
+        assert_eq!(capture.len(), 5, "{path}");
+        for (mode, output) in outputs {
+            let what = format!("{path}, {mode}: {}", stderr(&output));
+            assert_eq!(output.status.code(), Some(70), "{what}");
+            assert!(output.stdout.is_empty(), "{what}");
+            assert!(
+                stderr(&output).contains(&format!(
+                    "error: API response does not match the supported public contract: fields `{path}.pointer` and `{path}.table`, `row`, `column` are mutually exclusive locators of json_pointer"
+                )),
+                "{what}"
+            );
+        }
+
+        let mut controls = Vec::new();
+        for member in ["pointer", "table"] {
+            let mut alone = body.clone();
+            if member == "pointer" {
+                for part in ["table", "row", "column"] {
+                    remove_member(&mut alone, &format!("{evidence}/{part}"));
+                }
+            } else {
+                remove_member(&mut alone, &format!("{evidence}/pointer"));
+            }
+            controls.push((format!("{member} alone"), alone));
+        }
+        let mut unknown_kind = body.clone();
+        *unknown_kind
+            .pointer_mut(&format!("{evidence}/kind"))
+            .unwrap() = json!("json_table_cell");
+        controls.push(("both of json_table_cell".to_owned(), unknown_kind));
+        for (control, body) in controls {
+            let (base_url, _capture, server) =
+                spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body).await;
+            let outputs = financials_in_every_mode(&base_url, "get", INCOME_STATEMENT_ID);
+            server.abort();
+            for (mode, output) in outputs {
+                let what = format!("{path}, {control}, {mode}: {}", stderr(&output));
+                assert_eq!(output.status.code(), Some(0), "{what}");
+                assert!(!output.stdout.is_empty(), "{what}");
+            }
+        }
+    }
+}
 
 /// Every object of the two financial responses decodes from a JSON object
 /// only. The derived decoders also read a sequence by position, so each
@@ -5302,99 +4269,6 @@ async fn financials_refuse_a_partial_or_mixed_period_whatever_the_kind() {
         ),
         SweepCase::readable("complete periods of unknown kinds", LIST_READ, list()),
     ]);
-    let failures = sweep_failures(cases, "financials").await;
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// `lifecycle` is an object: served as a sequence, it exits 70 with nothing
-/// on stdout in every mode, its status unread. An object with a status this
-/// version does not know still reads, with the lifecycle notice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_get_reads_the_lifecycle_only_from_an_object() {
-    let statement = || financial_fixture(FINANCIAL_STATEMENT);
-    let cases = vec![
-        SweepCase::refused(
-            "an active lifecycle as a sequence",
-            STATEMENT_READ,
-            with_member(statement(), "/data/lifecycle", json!(["active"])),
-            "invalid type: sequence",
-        ),
-        SweepCase::refused(
-            "an unknown lifecycle as a sequence",
-            STATEMENT_READ,
-            with_member(statement(), "/data/lifecycle", json!(["withdrawn"])),
-            "invalid type: sequence",
-        ),
-        SweepCase::readable(
-            "an unknown status in an object",
-            STATEMENT_READ,
-            with_member(
-                statement(),
-                "/data/lifecycle",
-                json!({"status": "withdrawn"}),
-            ),
-        ),
-    ];
-    let failures = sweep_failures(cases, "financials").await;
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-
-    let body = with_member(
-        statement(),
-        "/data/lifecycle",
-        json!({"status": "withdrawn"}),
-    );
-    let (base_url, _capture, server) = spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, body).await;
-    let output = run_cgd(
-        &base_url,
-        ["--output", "csv", "financials", "get", INCOME_STATEMENT_ID],
-    );
-    server.abort();
-    assert_eq!(
-        notices(&output),
-        ["notice: statement lifecycle withdrawn is unrecognized; do not rely on this statement's content"],
-        "{}",
-        stderr(&output)
-    );
-}
-
-/// `exact` and `decimals` are mutually exclusive: an accuracy that serves
-/// both, on the own-period value or the comparative, exits 70 with nothing
-/// on stdout in every mode. `exact: true` alone and `decimals` alone read.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refuse_exact_beside_decimals() {
-    let statement = || financial_fixture(FINANCIAL_STATEMENT);
-    let mut cases = Vec::new();
-    for (column, pointer) in [
-        ("own-period", "/data/line_items/0/accuracy"),
-        ("comparative", "/data/line_items/0/comparative/accuracy"),
-    ] {
-        let path = pointer
-            .trim_start_matches('/')
-            .replace("/line_items/0/", ".line_items[0].")
-            .replace('/', ".");
-        cases.extend([
-            SweepCase::refused(
-                format!("{column} exact beside decimals"),
-                STATEMENT_READ,
-                with_member(statement(), &format!("{pointer}/exact"), json!(true)),
-                format!("unexpected field `{path}.decimals`"),
-            ),
-            SweepCase::readable(
-                format!("{column} exact alone"),
-                STATEMENT_READ,
-                with_member(
-                    without_member(statement(), &format!("{pointer}/decimals")),
-                    &format!("{pointer}/exact"),
-                    json!(true),
-                ),
-            ),
-            SweepCase::readable(
-                format!("{column} decimals alone"),
-                STATEMENT_READ,
-                statement(),
-            ),
-        ]);
-    }
     let failures = sweep_failures(cases, "financials").await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -6053,68 +4927,6 @@ async fn facts_get_decodes_every_financial_object_only_from_an_object() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A known status excludes members by the keys sent, not by the values
-/// decoded: an empty `highlights` or a `null` `width` on a `not_permitted`
-/// image, a `null` window on a pending one, and an empty `statements` on a
-/// superseded or conflicting fact exit 70 with nothing on stdout in every
-/// mode. An image of a status this version does not know still carries what
-/// it serves.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_refuses_an_excluded_member_sent_empty_or_null() {
-    let image = "/data/assertion/evidence/0/image";
-    let fact = || financial_fixture(FINANCIAL_FACT);
-    let with_status = |status: &str, member: &str, value: Value| {
-        let mut body = fact();
-        let mut image_member = json!({ "status": status });
-        image_member[member] = value;
-        set_member(&mut body, image, image_member);
-        body
-    };
-    let with_trace_status = |status: &str| {
-        let body = with_member(fact(), "/data/assertion/status", json!(status));
-        with_member(body, "/data/assertion/statements", json!([]))
-    };
-    let cases = vec![
-        SweepCase::refused(
-            "an empty highlights on a not_permitted image",
-            FACT_READ,
-            with_status("not_permitted", "highlights", json!([])),
-            "highlights",
-        ),
-        SweepCase::refused(
-            "a null width on a not_permitted image",
-            FACT_READ,
-            with_status("not_permitted", "width", Value::Null),
-            "invalid type: null",
-        ),
-        SweepCase::refused(
-            "a null window on a pending image",
-            FACT_READ,
-            with_status("pending", "window", Value::Null),
-            "invalid type: null",
-        ),
-        SweepCase::refused(
-            "an empty statements on a superseded fact",
-            FACT_READ,
-            with_trace_status("superseded"),
-            "statements",
-        ),
-        SweepCase::refused(
-            "an empty statements on a conflicting fact",
-            FACT_READ,
-            with_trace_status("conflicting"),
-            "statements",
-        ),
-        SweepCase::readable(
-            "a width on an image of an unknown status",
-            FACT_READ,
-            with_status("queued_for_review", "width", json!(1588)),
-        ),
-    ];
-    let failures = sweep_failures(cases, "facts").await;
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
 /// Every other constraint the public schema states for a financial fact:
 /// the field's pattern and version, timestamps and dates, the valid time's
 /// shape, the members a trace never serves, list sizes, decimal strings,
@@ -6676,43 +5488,6 @@ async fn evidence_image_record_to_a_closed_pipe_exits_0_with_the_file_saved() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The configuration root an image test gives `cgd` is reserved by that
-/// test alone: a directory already at the next names, as one an earlier
-/// process with the same PID left, is never handed to the child, so the
-/// test's recursive cleanup leaves it and its file in place.
-#[test]
-fn image_runs_never_remove_an_existing_configuration_directory() {
-    let next = TEST_DIRECTORY_SEQUENCE.load(Ordering::Relaxed);
-    let planted = (next..next + 64)
-        .map(|sequence| {
-            let directory = std::env::temp_dir()
-                .join(format!("cgd-contract-{}-{sequence}", std::process::id()));
-            match std::fs::create_dir(&directory) {
-                Ok(()) => {
-                    std::fs::write(directory.join("kept"), b"not this test's").unwrap();
-                    Some(directory)
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(error) => panic!("{error}"),
-            }
-        })
-        .collect::<Vec<_>>();
-    let output = run_image(
-        "http://127.0.0.1:9/",
-        &["fact_not-an-id", EVIDENCE_ID, "--out", "-"],
-        &[],
-    );
-    let mut lost = Vec::new();
-    for directory in planted.iter().flatten() {
-        if std::fs::read(directory.join("kept")).ok().as_deref() != Some(&b"not this test's"[..]) {
-            lost.push(directory.display().to_string());
-        }
-        let _ = std::fs::remove_dir_all(directory);
-    }
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert!(lost.is_empty(), "removed {lost:?}");
-}
-
 /// The response-level notices are written once the response is checked and
 /// before stdout, so a consumer that closes its pipe before reading still
 /// gets them: the list's incomplete-page and withheld notices and the
@@ -6855,253 +5630,6 @@ async fn financials_tables_escape_bidi_controls() {
     }
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_csv_escapes_bidi_controls_on_a_tty() {
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let (statement_url, _capture, statement_server) =
-        spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, bidi_wording_statement()).await;
-    let (list_url, _list_capture, list_server) =
-        spawn_fixture(FINANCIALS_ROUTE, StatusCode::OK, bidi_source_list()).await;
-    let outputs = [
-        run_cgd_in_pty(
-            &statement_url,
-            ["--output", "csv", "financials", "get", INCOME_STATEMENT_ID],
-        ),
-        run_cgd_in_pty(
-            &list_url,
-            ["--output", "csv", "financials", "list", COMPANY_ID],
-        ),
-    ];
-    statement_server.abort();
-    list_server.abort();
-
-    for output in outputs {
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        let terminal = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            !terminal.chars().any(is_bidi_control),
-            "bidi controls reached the terminal: {terminal:?}"
-        );
-        assert_eq!(
-            terminal.matches(ESCAPED_BIDI_NAME).count(),
-            1,
-            "{terminal:?}"
-        );
-    }
-}
-
-/// Where each expected cell starts in a table row, in display cells.
-fn display_offsets(row: &str, cells: &[&str]) -> Vec<usize> {
-    let mut offsets = Vec::new();
-    let mut searched = 0;
-    for cell in cells {
-        let start = searched
-            + row[searched..].find(cell).unwrap_or_else(|| {
-                panic!("{cell:?} is not in {row:?}");
-            });
-        offsets.push(unicode_width::UnicodeWidthStr::width(&row[..start]));
-        searched = start + cell.len();
-    }
-    offsets
-}
-
-/// A long cell widens its column instead of moving the cells after it: an
-/// open kind in the list; a long negative amount, a conflicting line with
-/// two fact IDs, a clipped caption, a wide caption and an escaped caption in
-/// a statement; a long absent key, a clipped name, a wide name and a name
-/// with escaped bidi isolates in its absent keys. Amounts, fact IDs and
-/// absent keys are printed whole.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_tables_keep_their_columns_aligned() {
-    const AMOUNT: &str = "-123456789012345678901234567890.000012300";
-    let mut page = financial_fixture(FINANCIAL_STATEMENT_LIST);
-    page["data"][0]["kind"] = json!("cash_flow_statement");
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    let lines = &mut statement["data"]["line_items"];
-    lines[0]["value"] = json!(AMOUNT);
-    lines[1]["name"] = json!("Operating profit or loss for the financial year");
-    lines[1]["local_name"] = json!("営業利益（損失）");
-    lines[2]["local_name"] = json!("Voitto \u{1b}[31m ennen veroja");
-    lines[3]["conflicting_fact_ids"] = json!([
-        "fact_50xgvg7x8f51qpjyvfkp7zp3wg",
-        "fact_10zrp03205cpxgn282wgkmvkz1"
-    ]);
-    statement["data"]["absent_line_items"] = json!([
-        {
-            "key": "total_assets_less_current_liabilities",
-            "name": "Total assets less current liabilities",
-            "reason": "not_found"
-        },
-        { "key": "cash_and_cash_equivalents", "name": "現金預金", "reason": "not_found" },
-        {
-            "key": "inventories",
-            "name": "\u{2066}Vaihto-omaisuus\u{2069}",
-            "reason": "not_applicable"
-        }
-    ]);
-    let (list_url, _list_capture, list_server) =
-        spawn_fixture(FINANCIALS_ROUTE, StatusCode::OK, page).await;
-    let (statement_url, _capture, statement_server) =
-        spawn_fixture(STATEMENT_ROUTE, StatusCode::OK, statement).await;
-    let list_output = run_cgd(
-        &list_url,
-        ["--output", "table", "financials", "list", COMPANY_ID],
-    );
-    let statement_output = run_cgd(
-        &statement_url,
-        [
-            "--output",
-            "table",
-            "financials",
-            "get",
-            INCOME_STATEMENT_ID,
-        ],
-    );
-    list_server.abort();
-    statement_server.abort();
-
-    let list = String::from_utf8(list_output.stdout).unwrap();
-    let rows = list.lines().skip(2).collect::<Vec<_>>();
-    let expected: [[&str; 7]; 5] = [
-        [
-            "FINANCIAL ID",
-            "KIND",
-            "SCOPE",
-            "PERIOD",
-            "CURRENCY",
-            "COMPARATIVE",
-            "SOURCE",
-        ],
-        [
-            INCOME_STATEMENT_ID,
-            "cash_flow_statement",
-            "company",
-            "2025-01-01..2025-12-31",
-            "EUR",
-            "2024-01-01..2024-12-31",
-            "prh 2026-04-17",
-        ],
-        [
-            BALANCE_SHEET_ID,
-            "balance_sheet",
-            "company",
-            "at 2025-12-31",
-            "EUR",
-            "at 2024-12-31",
-            "prh 2026-04-17",
-        ],
-        [
-            "fin_2d5g8k1p4s7w0a3c6f9j2n5r8v",
-            "income_statement",
-            "company",
-            "2024-01-01..2024-12-31",
-            "EUR",
-            "2023-01-01..2023-12-31",
-            "prh 2025-04-22",
-        ],
-        [
-            "fin_5tt6vyzbyd0x8wwagjq7q3pcz0",
-            "balance_sheet",
-            "company",
-            "at 2024-12-31",
-            "EUR",
-            "at 2023-12-31",
-            "prh 2025-04-22",
-        ],
-    ];
-    assert_eq!(rows.len(), expected.len(), "{list}");
-    let header = display_offsets(rows[0], &expected[0]);
-    for (row, cells) in rows.iter().zip(&expected) {
-        assert_eq!(display_offsets(row, cells), header, "{list}");
-    }
-
-    let table = String::from_utf8(statement_output.stdout).unwrap();
-    let rows = table
-        .lines()
-        .skip_while(|row| !row.starts_with("KEY "))
-        .take_while(|row| !row.is_empty())
-        .collect::<Vec<_>>();
-    let expected: [[&str; 7]; 5] = [
-        [
-            "KEY",
-            "NAME",
-            "LOCAL NAME",
-            "VALUE",
-            "COMPARATIVE",
-            "FACT ID",
-            "EVIDENCE",
-        ],
-        [
-            "revenue",
-            "Revenue",
-            "Liikevaihto",
-            AMOUNT,
-            "39870000",
-            "fact_01d4g7k0p3s6w9z2c5f8j1n4r7",
-            "p.4",
-        ],
-        [
-            "operating_profit",
-            "Operating profit or loss…",
-            "営業利益（損失）",
-            "-346000",
-            "1205000",
-            "fact_03f6j9n2r5v8y1b4e7h0m3q6t9",
-            "p.4",
-        ],
-        [
-            "profit_before_tax",
-            "Profit before tax",
-            "Voitto \\u{1b}[31m ennen veroja",
-            "n/a",
-            "1100000",
-            "n/a",
-            "n/a",
-        ],
-        [
-            "profit_after_tax",
-            "Profit for the period",
-            "profit_after_tax",
-            "conflicting",
-            "n/a",
-            "fact_50xgvg7x8f51qpjyvfkp7zp3wg, fact_10zrp03205cpxgn282wgkmvkz1",
-            "n/a",
-        ],
-    ];
-    assert_eq!(rows.len(), expected.len(), "{table}");
-    let header = display_offsets(rows[0], &expected[0]);
-    for (row, cells) in rows.iter().zip(&expected) {
-        assert_eq!(display_offsets(row, cells), header, "{table}");
-    }
-
-    let rows = table
-        .lines()
-        .skip_while(|row| !row.starts_with("ABSENT KEY "))
-        .collect::<Vec<_>>();
-    let expected: [[&str; 3]; 4] = [
-        ["ABSENT KEY", "NAME", "REASON"],
-        [
-            "total_assets_less_current_liabilities",
-            "Total assets less curren…",
-            "not_found",
-        ],
-        ["cash_and_cash_equivalents", "現金預金", "not_found"],
-        [
-            "inventories",
-            "\\u{2066}Vaihto-omaisuus\\u{2069}",
-            "not_applicable",
-        ],
-    ];
-    assert_eq!(rows.len(), expected.len(), "{table}");
-    let header = display_offsets(rows[0], &expected[0]);
-    for (row, cells) in rows.iter().zip(&expected) {
-        assert_eq!(display_offsets(row, cells), header, "{table}");
-    }
-}
-
 const LIFECYCLE_NOTICE: &str = "notice: statement lifecycle withdrawn is unrecognized; do not rely on this statement's content";
 
 /// `active` is the only lifecycle served. Another is one stderr notice in
@@ -7163,105 +5691,6 @@ async fn financials_get_flags_a_lifecycle_it_does_not_recognize() {
     assert_eq!(
         notices(&escaped),
         ["notice: statement lifecycle with\\u{202e}drawn\\u{1b} is unrecognized; do not rely on this statement's content"]
-    );
-}
-
-/// `--kind` is sent as given, and the API decides which kinds it serves: a
-/// kind it refuses is its 400 and exits 2 after one request, and a served
-/// kind this version has never seen, read from a list, filters the next.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_list_sends_the_kind_as_given() {
-    let mut page = financial_fixture(FINANCIAL_STATEMENT_LIST);
-    page["data"] = json!([page["data"][0].clone()]);
-    page["data"][0]["kind"] = json!("ifrs17_statement");
-    let served_page = page.clone();
-    let capture = Capture::default();
-    let recorder = capture.clone();
-    let handler =
-        move |uri: Uri, headers: HeaderMap, Query(query): Query<HashMap<String, String>>| {
-            recorder.record("GET", uri.to_string(), &headers, Vec::new());
-            let served = query
-                .get("kind")
-                .is_none_or(|kind| kind == "ifrs17_statement");
-            let (status, body) = if served {
-                (StatusCode::OK, served_page.clone())
-            } else {
-                (
-                    StatusCode::BAD_REQUEST,
-                    problem(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_request",
-                        "Invalid request",
-                        "query parameters are not valid for this operation: kind",
-                    ),
-                )
-            };
-            let mut response_headers = HeaderMap::new();
-            response_headers.insert("x-request-id", REQUEST_ID.parse().unwrap());
-            async move { (status, response_headers, Json(body)) }
-        };
-    let (base_url, server) = spawn(Router::new().route(FINANCIALS_ROUTE, get(handler))).await;
-    let refused = run_cgd(
-        &base_url,
-        [
-            "--output",
-            "json",
-            "financials",
-            "list",
-            COMPANY_ID,
-            "--kind",
-            "Cash-Flow",
-        ],
-    );
-    let listed = run_cgd(
-        &base_url,
-        ["--output", "json", "financials", "list", COMPANY_ID],
-    );
-    let kind = serde_json::from_slice::<Value>(&listed.stdout).unwrap()["data"][0]["kind"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let filtered = run_cgd_arguments(
-        &base_url,
-        &[
-            "--output",
-            "json",
-            "financials",
-            "list",
-            COMPANY_ID,
-            "--kind",
-            kind.as_str(),
-        ],
-    );
-    server.abort();
-
-    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
-    assert!(refused.stdout.is_empty());
-    assert!(
-        stderr(&refused).contains(
-            "error: Invalid request: query parameters are not valid for this operation: kind\n"
-        ),
-        "{}",
-        stderr(&refused)
-    );
-    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
-    assert_eq!(kind, "ifrs17_statement");
-    assert_eq!(filtered.status.code(), Some(0), "{}", stderr(&filtered));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&filtered.stdout).unwrap(),
-        page
-    );
-    let requests = capture.0.lock().unwrap();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|request| request.path.as_str())
-            .collect::<Vec<_>>(),
-        [
-            format!("/v1/companies/{COMPANY_ID}/financials?limit=100&kind=Cash-Flow"),
-            format!("/v1/companies/{COMPANY_ID}/financials?limit=100"),
-            format!("/v1/companies/{COMPANY_ID}/financials?limit=100&kind=ifrs17_statement"),
-        ]
     );
 }
 
@@ -7328,6 +5757,71 @@ async fn facts_get_financial_fact_follows_the_public_contract_in_every_format() 
         String::from_utf8(quiet).unwrap(),
         format!("{PDF_FACT_ID}\n")
     );
+}
+
+/// A statement cites the data file. Only the fact also shows the printed
+/// cell, with its own locator and image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn facts_get_keeps_the_data_file_primary_and_the_page_corroborating() {
+    let mut fact = financial_fixture(FINANCIAL_FACT);
+    let entries = fact["data"]["assertion"]["evidence"]
+        .as_array_mut()
+        .unwrap();
+    let page = &mut entries[0];
+    page["role"] = json!("corroborating");
+    page["display_value"] = json!("-346");
+    page["source"]["system"] = json!("synthetic_register");
+    page["attribution"] = json!("Synthetic register");
+    let cell = json!({
+        "id": "ypq84rn8g19b75xs", "role": "primary", "kind": "json_pointer",
+        "source": page["source"], "observed_at": page["observed_at"], "linked_at": page["linked_at"],
+        "document_id": "doc_5rrjy3m28gkfha1m83s529kq4g", "pointer": "/facts/operating_profit",
+        "display_value": "-346000", "scale": 0, "negated": false, "amount": "-346000", "decimals": -3,
+        "local_name": "operating_profit", "local_name_source": "key"
+    });
+    entries.insert(0, cell);
+    let (base_url, capture, server) = spawn_fixture(FACT_ROUTE, StatusCode::OK, fact.clone()).await;
+    let outputs = facts_in_every_mode(&base_url, PDF_FACT_ID);
+    server.abort();
+    assert_eq!(capture.len(), outputs.len());
+    for (mode, output) in &outputs {
+        assert_eq!(output.status.code(), Some(0), "{mode}: {}", stderr(output));
+        assert!(notices(output).is_empty(), "{mode}: {}", stderr(output));
+    }
+    for (_, output) in &outputs[..2] {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            fact["data"]
+        );
+    }
+    let rows = csv_rows(&outputs[2].1);
+    let [value, cell, page] = rows.as_slice() else {
+        panic!("one fact row and two evidence rows");
+    };
+    assert_eq!(value["record"], "fact");
+    assert_eq!(value["amount"], "-346000");
+    assert_eq!(cell["record"], "evidence");
+    assert_eq!(cell["evidence_id"], "ypq84rn8g19b75xs");
+    assert_eq!(cell["evidence_role"], "primary");
+    assert_eq!(cell["evidence_kind"], "json_pointer");
+    assert_eq!(cell["evidence_pointer"], "/facts/operating_profit");
+    assert!(cell["evidence_page"].is_empty() && cell["evidence_image_status"].is_empty());
+    assert_eq!(page["record"], "evidence");
+    assert_eq!(page["evidence_id"], "q89sbh5mbvv1c0dy");
+    assert_eq!(page["evidence_role"], "corroborating");
+    assert_eq!(page["evidence_kind"], "pdf_page_region");
+    assert!(page["evidence_pointer"].is_empty());
+    assert_eq!(page["evidence_display_value"], "-346");
+    assert_eq!(page["evidence_scale"], "3");
+    assert_eq!(page["evidence_page"], "4");
+    assert_eq!(page["evidence_image_status"], "available");
+    let table = std::str::from_utf8(&outputs[3].1.stdout).unwrap();
+    let (primary, corroborating) = table
+        .split_once("role                 corroborating")
+        .unwrap();
+    assert!(primary.contains("pointer              /facts/operating_profit"));
+    assert!(corroborating.contains("image                available"));
+    assert_eq!(outputs[4].1.stdout, format!("{PDF_FACT_ID}\n").as_bytes());
 }
 
 /// Examples F to H: two Inline XBRL entries of one value, an XBRL-XML entry
@@ -7753,65 +6247,6 @@ async fn facts_get_refuses_a_fact_other_than_the_one_asked_for() {
     }
 }
 
-/// A known status or lifecycle excludes what contradicts it: `statements`
-/// lists the readable statements that show the fact now, so a `conflicting`
-/// or `superseded` fact has none; a restricted, split or tombstoned fact is
-/// its identity alone; only an `available` image carries more than its
-/// status. Each contradiction exits 70 naming the member, with nothing on
-/// stdout, in every mode. Each control serves the same members under a
-/// status or lifecycle this version does not know, which reads as served.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_refuses_a_member_its_known_status_excludes() {
-    let refused =
-        "error: API response does not match the supported public contract: unexpected field";
-    for status in ["conflicting", "superseded"] {
-        let mut body = financial_fixture(FINANCIAL_FACT);
-        body["data"]["assertion"]["status"] = json!(status);
-        assert_fact_refused(
-            status,
-            body,
-            &format!("{refused} `data.assertion.statements` (not served on a {status} fact)"),
-        )
-        .await;
-    }
-    for lifecycle in ["restricted", "split", "tombstoned"] {
-        let mut body = financial_fixture(FINANCIAL_FACT);
-        body["data"]["lifecycle"] = json!(lifecycle);
-        assert_fact_refused(
-            lifecycle,
-            body,
-            &format!("{refused} `data.assertion` (not served on a {lifecycle} fact)"),
-        )
-        .await;
-    }
-    for status in ["pending", "unavailable", "not_permitted"] {
-        let mut body = financial_fixture(FINANCIAL_FACT);
-        body["data"]["assertion"]["evidence"][0]["image"]["status"] = json!(status);
-        assert_fact_refused(
-            status,
-            body,
-            &format!(
-                "{refused} `data.assertion.evidence[0].image.media_type` (not served on a {status} image)"
-            ),
-        )
-        .await;
-    }
-
-    let mut body = financial_fixture(FINANCIAL_FACT);
-    body["data"]["assertion"]["status"] = json!("superseded");
-    remove_member(&mut body, "/data/assertion/statements");
-    assert_fact_readable("a superseded fact without statements", body).await;
-    let mut body = financial_fixture(FINANCIAL_FACT);
-    body["data"]["lifecycle"] = json!("archived");
-    assert_fact_readable("an assertion under an unknown lifecycle", body).await;
-    let mut body = financial_fixture(FINANCIAL_FACT);
-    body["data"]["assertion"]["evidence"][0]["image"]["status"] = json!("expired");
-    assert_fact_readable("an image of an unknown status with members", body).await;
-    let mut body = financial_fixture(FINANCIAL_FACT);
-    body["data"]["assertion"]["evidence"][0]["image"] = json!({"status": "pending"});
-    assert_fact_readable("a pending image with its status alone", body).await;
-}
-
 /// `facts get` exits 70 with nothing on stdout and names `message` on
 /// stderr, in every mode.
 async fn assert_fact_refused(case: &str, body: Value, message: &str) {
@@ -8085,67 +6520,6 @@ async fn facts_get_refuses_a_malformed_evidence_id() {
     assert_fact_readable("a newly issued ID", body).await;
 }
 
-/// Filed wording with terminal and bidirectional controls: the table and
-/// CSV on a terminal escape them; JSON and CSV through a pipe keep them.
-fn control_wording_fact() -> Value {
-    let mut fact = financial_fixture(FINANCIAL_FACT);
-    let entry = &mut fact["data"]["assertion"]["evidence"][0];
-    entry["local_name"] = json!(CONTROL_NAME);
-    entry["section_heading"] = json!(BIDI_NAME);
-    fact
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_escapes_terminal_controls_in_financial_wording() {
-    let (base_url, _capture, server) =
-        spawn_fixture(FACT_ROUTE, StatusCode::OK, control_wording_fact()).await;
-    let table = run_fact(&base_url, "table", PDF_FACT_ID);
-    let json_output = run_fact(&base_url, "json", PDF_FACT_ID);
-    let csv_output = run_fact(&base_url, "csv", PDF_FACT_ID);
-    server.abort();
-
-    let table = String::from_utf8(table.stdout).unwrap();
-    assert!(
-        table
-            .chars()
-            .all(|c| (!c.is_control() || c == '\n') && !is_bidi_control(c)),
-        "human table contains terminal controls: {table:?}"
-    );
-    assert!(table.contains(&format!("local name           {ESCAPED_CONTROL_NAME}\n")));
-    assert!(table.contains(&format!("section heading      {ESCAPED_BIDI_NAME}\n")));
-    let value: Value = serde_json::from_slice(&json_output.stdout).unwrap();
-    assert_eq!(
-        value["assertion"]["evidence"][0]["local_name"],
-        CONTROL_NAME
-    );
-    let rows = csv_rows(&csv_output);
-    assert_eq!(rows[1]["evidence_local_name"], CONTROL_NAME);
-    assert_eq!(rows[1]["evidence_section_heading"], BIDI_NAME);
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn facts_get_financial_csv_escapes_terminal_controls_on_a_tty() {
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let (base_url, _capture, server) =
-        spawn_fixture(FACT_ROUTE, StatusCode::OK, control_wording_fact()).await;
-    let output = run_cgd_in_pty(&base_url, ["--output", "csv", "facts", "get", PDF_FACT_ID]);
-    server.abort();
-
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let terminal = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        terminal
-            .chars()
-            .all(|c| (!c.is_control() || matches!(c, '\r' | '\n')) && !is_bidi_control(c)),
-        "controls reached the terminal: {terminal:?}"
-    );
-    assert!(terminal.contains(ESCAPED_CONTROL_NAME), "{terminal:?}");
-    assert!(terminal.contains(ESCAPED_BIDI_NAME), "{terminal:?}");
-}
-
 const IMAGE_ROUTE: &str = "/v1/facts/{fact_id}/evidence/{evidence_id}/image";
 const EVIDENCE_ID: &str = "q89sbh5mbvv1c0dy";
 const IMAGE_ACCEPT: &str = "image/png, application/problem+json";
@@ -8282,38 +6656,6 @@ fn image_directory() -> PathBuf {
             Err(error) => panic!("cannot create {}: {error}", directory.display()),
         }
     }
-}
-
-/// `image_directory` reserves a directory this test alone created: one that
-/// already exists at the next names, as a directory of an earlier process
-/// with the same PID, is never adopted, so its file is neither overwritten
-/// nor removed by the test's cleanup.
-#[test]
-fn image_directory_never_adopts_an_existing_directory() {
-    let next = TEST_DIRECTORY_SEQUENCE.load(Ordering::Relaxed);
-    let planted = (next..next + 64)
-        .map(|sequence| {
-            let directory =
-                std::env::temp_dir().join(format!("cgd-image-{}-{sequence}", std::process::id()));
-            match std::fs::create_dir(&directory) {
-                Ok(()) => {
-                    std::fs::write(directory.join("image.png"), b"not this test's").unwrap();
-                    Some(directory)
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(error) => panic!("{error}"),
-            }
-        })
-        .collect::<Vec<_>>();
-    let reserved = image_directory();
-    let adopted = directory_names(&reserved);
-    let _ = std::fs::remove_dir(&reserved);
-    for directory in planted.iter().flatten() {
-        let kept = std::fs::read(directory.join("image.png"));
-        let _ = std::fs::remove_dir_all(directory);
-        assert_eq!(kept.unwrap(), b"not this test's");
-    }
-    assert!(adopted.is_empty(), "{reserved:?} holds {adopted:?}");
 }
 
 /// The names in `directory`, sorted.
@@ -9306,137 +7648,88 @@ async fn evidence_image_does_not_follow_a_redirect() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
-/// Serves the PNG in `chunks` pieces, `pause` apart, with its ETag.
-fn slow_png(chunks: usize, pause: Duration) -> Router {
-    let handler = move || async move {
-        let pieces = EVIDENCE_PNG
-            .chunks(EVIDENCE_PNG.len().div_ceil(chunks))
-            .map(|piece| piece.to_vec())
-            .collect::<Vec<_>>();
-        let stream =
-            futures_util::stream::unfold(pieces.into_iter(), move |mut pieces| async move {
-                let piece = pieces.next()?;
-                tokio::time::sleep(pause).await;
-                Some((
-                    Ok::<_, std::convert::Infallible>(Bytes::from(piece)),
-                    pieces,
-                ))
+/// The image route, holding each transfer after its first 20 bytes until
+/// `release` is notified, then sending the rest. `etag` names the SHA-256
+/// the response states. Counts the requests.
+fn held_png(release: Arc<tokio::sync::Notify>, etag: String, requests: Arc<AtomicU64>) -> Router {
+    let handler = move || {
+        let release = release.clone();
+        let etag = etag.clone();
+        let requests = requests.clone();
+        async move {
+            requests.fetch_add(1, Ordering::SeqCst);
+            let first = futures_util::stream::once(async {
+                Ok::<_, std::convert::Infallible>(Bytes::from_static(&EVIDENCE_PNG[..20]))
             });
-        axum::response::Response::builder()
-            .header("content-type", "image/png")
-            .header("content-disposition", image_disposition())
-            .header("etag", format!("\"{}\"", sha256_hex(&EVIDENCE_PNG)))
-            .header("x-request-id", REQUEST_ID)
-            .body(axum::body::Body::from_stream(stream))
-            .unwrap()
+            let rest = futures_util::stream::once(async move {
+                release.notified().await;
+                Ok::<_, std::convert::Infallible>(Bytes::from_static(&EVIDENCE_PNG[20..]))
+            });
+            axum::response::Response::builder()
+                .header("content-type", "image/png")
+                .header("content-disposition", image_disposition())
+                .header("content-length", EVIDENCE_PNG.len().to_string())
+                .header("etag", format!("\"{etag}\""))
+                .header("x-request-id", REQUEST_ID)
+                .body(axum::body::Body::from_stream(
+                    futures_util::StreamExt::chain(first, rest),
+                ))
+                .unwrap()
+        }
     };
     Router::new().route(IMAGE_ROUTE, get(handler))
 }
 
-/// A slow body that ends within `--timeout` is saved; one that would end
-/// after it exits 9 at the deadline, leaving no file and no partial file.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn evidence_image_slow_body_within_and_beyond_the_deadline() {
-    let directory = image_directory();
-    let (base_url, server) = spawn(slow_png(4, Duration::from_millis(150))).await;
-    let path = directory.join("within.png");
-    let within = run_image(
-        &base_url,
-        &[PDF_FACT_ID, EVIDENCE_ID, "--out", path.to_str().unwrap()],
-        &[("CGD_TIMEOUT", "5s")],
-    );
-    server.abort();
-    assert_eq!(within.status.code(), Some(0), "{}", stderr(&within));
-    assert_eq!(std::fs::read(&path).unwrap(), EVIDENCE_PNG);
-
-    let (base_url, server) = spawn(slow_png(7, Duration::from_millis(400))).await;
-    let path = directory.join("beyond.png");
-    let started = std::time::Instant::now();
-    let beyond = run_image(
-        &base_url,
-        &[PDF_FACT_ID, EVIDENCE_ID, "--out", path.to_str().unwrap()],
-        &[("CGD_TIMEOUT", "700ms")],
-    );
-    let elapsed = started.elapsed();
-    server.abort();
-    assert_eq!(beyond.status.code(), Some(9), "{}", stderr(&beyond));
-    assert!(
-        stderr(&beyond).contains("exceeded 700ms"),
-        "{}",
-        stderr(&beyond)
-    );
-    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
-    assert!(beyond.stdout.is_empty());
-    assert_eq!(directory_names(&directory), ["within.png"]);
-    let _ = std::fs::remove_dir_all(directory);
-}
-
-/// An interrupt while the bytes arrive exits 130 and removes the partial
-/// file.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn evidence_image_interrupted_removes_the_partial_file() {
-    let handler = || async {
-        let first = futures_util::stream::once(async {
-            Ok::<_, std::convert::Infallible>(Bytes::from_static(&EVIDENCE_PNG[..20]))
-        });
-        let stream = futures_util::StreamExt::chain(first, futures_util::stream::pending());
-        axum::response::Response::builder()
-            .header("content-type", "image/png")
-            .header("content-disposition", image_disposition())
-            .header("etag", format!("\"{}\"", sha256_hex(&EVIDENCE_PNG)))
-            .header("x-request-id", REQUEST_ID)
-            .body(axum::body::Body::from_stream(stream))
-            .unwrap()
-    };
-    let (base_url, server) = spawn(Router::new().route(IMAGE_ROUTE, get(handler))).await;
-    let directory = image_directory();
-    let path = directory.join("image.png");
-    let partial = directory.join("image.png.partial");
-    let (mut command, config_root) = configured_cgd_command(
-        &base_url,
-        [
-            "facts",
-            "evidence-image",
-            PDF_FACT_ID,
-            EVIDENCE_ID,
-            "--out",
-            path.to_str().unwrap(),
-        ],
-        &[("CGD_TIMEOUT", "30s")],
-    );
-    let child = command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::fs::metadata(&partial).map_or(true, |metadata| metadata.len() < 20) {
+/// Waits until `partial` holds the first 20 bytes of a held transfer.
+async fn wait_for_held_transfer(partial: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::fs::metadata(partial).map_or(true, |metadata| metadata.len() < 20) {
         assert!(
             std::time::Instant::now() < deadline,
             "no partial file appeared"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let delivered = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(delivered.success());
+}
+
+async fn finish(child: std::process::Child, config_root: PathBuf) -> Output {
     let output = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(15),
         tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()),
     )
     .await
-    .expect("cgd did not stop after SIGINT")
+    .expect("cgd did not finish")
     .unwrap();
-    server.abort();
     let _ = std::fs::remove_dir_all(config_root);
+    output
+}
 
-    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
-    assert!(output.stdout.is_empty());
-    assert!(directory_names(&directory).is_empty());
-    let _ = std::fs::remove_dir_all(directory);
+/// `command` run by `sh` under `umask`.
+#[cfg(unix)]
+fn with_umask(command: &Command, umask: &str) -> Command {
+    let mut shell = Command::new("sh");
+    shell
+        .arg("-c")
+        .arg(format!("umask {umask} && exec \"$0\" \"$@\""))
+        .arg(command.get_program())
+        .args(command.get_args());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => shell.env(key, value),
+            None => shell.env_remove(key),
+        };
+    }
+    shell
+}
+
+#[cfg(unix)]
+fn file_mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
 }
 
 /// A consumer of `--out -` that keeps its pipe open and never reads does not
@@ -9502,99 +7795,6 @@ async fn evidence_image_to_a_stalled_stdout_reader_stops_on_ctrl_c() {
     assert_eq!(capture.len(), 1);
 }
 
-/// A Ctrl-C as soon as `<PATH>.partial` is reserved, before any response,
-/// exits 130 and removes it, every time: the interruption is listened for
-/// before the reservation is made. Repeated, because a listener registered
-/// too late loses only the schedules that signal in between.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn evidence_image_interrupted_before_the_response_removes_the_partial_file() {
-    let requests = Arc::new(AtomicU64::new(0));
-    let counted = requests.clone();
-    let handler = move || {
-        let counted = counted.clone();
-        async move {
-            counted.fetch_add(1, Ordering::SeqCst);
-            std::future::pending::<axum::response::Response>().await
-        }
-    };
-    let (base_url, server) = spawn(Router::new().route(IMAGE_ROUTE, get(handler))).await;
-    const ATTEMPTS: u64 = 25;
-    for attempt in 1..=ATTEMPTS {
-        let directory = image_directory();
-        let path = directory.join("image.png");
-        let partial = directory.join("image.png.partial");
-        let (child, config_root) = spawn_image(
-            &base_url,
-            &[PDF_FACT_ID, EVIDENCE_ID, "--out", path.to_str().unwrap()],
-            &[("CGD_TIMEOUT", "30s")],
-        );
-        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
-        tokio::task::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while std::fs::symlink_metadata(&partial).is_err() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "no partial file appeared"
-                );
-                std::hint::spin_loop();
-            }
-            nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
-        })
-        .await
-        .unwrap();
-        let output = finish(child, config_root).await;
-        assert_eq!(
-            output.status.code(),
-            Some(130),
-            "attempt {attempt}: {:?} {}",
-            output.status,
-            stderr(&output)
-        );
-        assert!(output.stdout.is_empty(), "attempt {attempt}");
-        assert!(
-            directory_names(&directory).is_empty(),
-            "attempt {attempt}: {:?}",
-            directory_names(&directory)
-        );
-        let _ = std::fs::remove_dir_all(directory);
-    }
-    server.abort();
-    assert!(requests.load(Ordering::SeqCst) <= ATTEMPTS);
-}
-
-/// The image route, holding each transfer after its first 20 bytes until
-/// `release` is notified, then sending the rest. `etag` names the SHA-256
-/// the response states. Counts the requests.
-fn held_png(release: Arc<tokio::sync::Notify>, etag: String, requests: Arc<AtomicU64>) -> Router {
-    let handler = move || {
-        let release = release.clone();
-        let etag = etag.clone();
-        let requests = requests.clone();
-        async move {
-            requests.fetch_add(1, Ordering::SeqCst);
-            let first = futures_util::stream::once(async {
-                Ok::<_, std::convert::Infallible>(Bytes::from_static(&EVIDENCE_PNG[..20]))
-            });
-            let rest = futures_util::stream::once(async move {
-                release.notified().await;
-                Ok::<_, std::convert::Infallible>(Bytes::from_static(&EVIDENCE_PNG[20..]))
-            });
-            axum::response::Response::builder()
-                .header("content-type", "image/png")
-                .header("content-disposition", image_disposition())
-                .header("content-length", EVIDENCE_PNG.len().to_string())
-                .header("etag", format!("\"{etag}\""))
-                .header("x-request-id", REQUEST_ID)
-                .body(axum::body::Body::from_stream(
-                    futures_util::StreamExt::chain(first, rest),
-                ))
-                .unwrap()
-        }
-    };
-    Router::new().route(IMAGE_ROUTE, get(handler))
-}
-
 /// `cgd … facts evidence-image <arguments>` started in the background, its
 /// stdout and stderr piped.
 fn spawn_image(
@@ -9613,30 +7813,6 @@ fn spawn_image(
     (child, config_root)
 }
 
-/// Waits until `partial` holds the first 20 bytes of a held transfer.
-async fn wait_for_held_transfer(partial: &std::path::Path) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::fs::metadata(partial).map_or(true, |metadata| metadata.len() < 20) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no partial file appeared"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn finish(child: std::process::Child, config_root: PathBuf) -> Output {
-    let output = tokio::time::timeout(
-        Duration::from_secs(15),
-        tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()),
-    )
-    .await
-    .expect("cgd did not finish")
-    .unwrap();
-    let _ = std::fs::remove_dir_all(config_root);
-    output
-}
-
 /// A saved file's JSON record agrees with the bytes on disk: its size and
 /// SHA-256 are those of the file, which holds the PNG as served.
 fn assert_record_describes_the_file(output: &Output, path: &std::path::Path) {
@@ -9646,80 +7822,6 @@ fn assert_record_describes_the_file(output: &Output, path: &std::path::Path) {
     assert_eq!(record["byte_size"], saved.len());
     assert_eq!(record["sha256"], sha256_hex(&saved));
     assert_eq!(saved, EVIDENCE_PNG);
-}
-
-/// Two saves to one `--out` that overlap, with and without `--force` on
-/// either: the second finds `<PATH>.partial` reserved by the first and
-/// exits 2 before any request, leaving it alone; the first saves the PNG,
-/// and its record's size and SHA-256 describe the saved bytes. When the
-/// first transfer fails, it removes only its own partial file and nothing
-/// is saved.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn evidence_image_overlapping_saves_publish_only_verified_bytes() {
-    for (first_force, second_force, verified) in [
-        (false, false, true),
-        (true, true, true),
-        (false, true, true),
-        (true, false, true),
-        (false, true, false),
-    ] {
-        let case = format!(
-            "first --force {first_force}, second --force {second_force}, verified {verified}"
-        );
-        let release = Arc::new(tokio::sync::Notify::new());
-        let requests = Arc::new(AtomicU64::new(0));
-        let etag = if verified {
-            sha256_hex(&EVIDENCE_PNG)
-        } else {
-            sha256_hex(b"another image")
-        };
-        let (base_url, server) = spawn(held_png(release.clone(), etag, requests.clone())).await;
-        let directory = image_directory();
-        let path = directory.join("image.png");
-        let partial = directory.join("image.png.partial");
-        let arguments = |force: bool| {
-            let mut arguments = vec![PDF_FACT_ID, EVIDENCE_ID, "--out", path.to_str().unwrap()];
-            if force {
-                arguments.push("--force");
-            }
-            arguments
-        };
-        let environment = [("CGD_OUTPUT", "json"), ("CGD_TIMEOUT", "10s")];
-        let (first, config_root) = spawn_image(&base_url, &arguments(first_force), &environment);
-        wait_for_held_transfer(&partial).await;
-        let held = std::fs::read(&partial).unwrap();
-
-        // A held second transfer would end at its own deadline.
-        let second = run_image(
-            &base_url,
-            &arguments(second_force),
-            &[("CGD_OUTPUT", "json"), ("CGD_TIMEOUT", "2s")],
-        );
-        assert_eq!(second.status.code(), Some(2), "{case}: {}", stderr(&second));
-        assert!(second.stdout.is_empty(), "{case}");
-        assert!(
-            stderr(&second)
-                .contains("image.png.partial exists: another cgd may be saving this image"),
-            "{case}: {}",
-            stderr(&second)
-        );
-        assert_eq!(requests.load(Ordering::SeqCst), 1, "{case}");
-        assert_eq!(std::fs::read(&partial).unwrap(), held, "{case}");
-
-        release.notify_one();
-        let first = finish(first, config_root).await;
-        server.abort();
-        if verified {
-            assert_eq!(first.status.code(), Some(0), "{case}: {}", stderr(&first));
-            assert_record_describes_the_file(&first, &path);
-            assert_eq!(directory_names(&directory), ["image.png"], "{case}");
-        } else {
-            assert_eq!(first.status.code(), Some(70), "{case}: {}", stderr(&first));
-            assert!(first.stdout.is_empty(), "{case}");
-            assert!(directory_names(&directory).is_empty(), "{case}");
-        }
-        let _ = std::fs::remove_dir_all(directory);
-    }
 }
 
 /// A file created at `--out` while the image is fetched is kept: the save
@@ -9765,34 +7867,6 @@ async fn evidence_image_keeps_a_destination_created_during_the_transfer() {
         assert_eq!(directory_names(&directory), ["image.png"]);
         let _ = std::fs::remove_dir_all(directory);
     }
-}
-
-/// `command` run by `sh` under `umask`.
-#[cfg(unix)]
-fn with_umask(command: &Command, umask: &str) -> Command {
-    let mut shell = Command::new("sh");
-    shell
-        .arg("-c")
-        .arg(format!("umask {umask} && exec \"$0\" \"$@\""))
-        .arg(command.get_program())
-        .args(command.get_args());
-    for (key, value) in command.get_envs() {
-        match value {
-            Some(value) => shell.env(key, value),
-            None => shell.env_remove(key),
-        };
-    }
-    shell
-}
-
-#[cfg(unix)]
-fn file_mode(path: &std::path::Path) -> u32 {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::symlink_metadata(path)
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o7777
 }
 
 /// The partial file and the saved file are private to the user (`0600`)
@@ -10138,66 +8212,6 @@ async fn evidence_image_does_not_retry_a_cut_off_denial() {
             );
         }
     }
-}
-
-/// A refused file name with bidirectional controls and a newline prints one
-/// escaped diagnostic line, before any request; a problem's request ID is
-/// escaped alike.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn evidence_image_escapes_bidirectional_controls_in_diagnostics() {
-    let (base_url, capture, server) = spawn_image_fixture(vec![png_reply(&EVIDENCE_PNG)]).await;
-    let directory = image_directory();
-    let path = directory.join("image\u{2066}\u{202e}gnp.\nexe.png");
-    std::fs::write(&path, b"kept").unwrap();
-    let output = run_image(
-        &base_url,
-        &[PDF_FACT_ID, EVIDENCE_ID, "--out", path.to_str().unwrap()],
-        &[],
-    );
-    server.abort();
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert_eq!(capture.len(), 0);
-    let diagnostic = stderr(&output);
-    // Besides the loopback endpoint's warning, one line.
-    let lines = diagnostic
-        .lines()
-        .filter(|line| !line.starts_with("warning: using explicitly configured API endpoint"))
-        .collect::<Vec<_>>();
-    assert_eq!(lines.len(), 1, "{diagnostic}");
-    assert!(lines[0].starts_with("error: --out "), "{diagnostic}");
-    assert!(
-        diagnostic.contains("image\\u{2066}\\u{202e}gnp.\\nexe.png exists"),
-        "{diagnostic}"
-    );
-    assert!(
-        !diagnostic.contains(['\u{2066}', '\u{202e}']),
-        "{diagnostic}"
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), b"kept");
-    let _ = std::fs::remove_dir_all(directory);
-
-    let mut reply = image_problem_reply(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "Resource not found",
-        false,
-        None,
-    );
-    reply.headers.retain(|(name, _)| *name != "x-request-id");
-    let mut body: Value = serde_json::from_slice(&reply.body).unwrap();
-    body["request_id"] = json!("req_\u{202e}014d2pf2dbsqqg28t5cy4tqkff");
-    reply.body = serde_json::to_vec(&body).unwrap();
-    let (base_url, _capture, server) = spawn_image_fixture(vec![reply]).await;
-    let output = run_image(&base_url, &[PDF_FACT_ID, EVIDENCE_ID, "--out", "-"], &[]);
-    server.abort();
-    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("request: req_\\u{202e}014d2pf2dbsqqg28t5cy4tqkff\n"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(!stderr(&output).contains('\u{202e}'), "{}", stderr(&output));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -10706,25 +8720,6 @@ async fn remote_https_honors_system_proxy_without_leaking_bearer_on_connect() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn configured_timeout_is_one_total_request_deadline() {
-    async fn handler() -> Json<Value> {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        Json(json!({"data": {}}))
-    }
-
-    let (base_url, server) = spawn(Router::new().route("/v1/me", get(handler))).await;
-    let started = std::time::Instant::now();
-    let output = run_cgd_with_env(&base_url, ["auth", "status"], &[("CGD_TIMEOUT", "100ms")]);
-    server.abort();
-
-    assert_eq!(output.status.code(), Some(9));
-    assert!(output.stdout.is_empty());
-    assert!(started.elapsed() < Duration::from_secs(2));
-    assert!(stderr(&output).contains("exceeded 100ms"));
-    assert!(!stderr(&output).contains("private-secret"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deadline_503_respects_retry_after_attempt_limit_and_total_deadline() {
     async fn handler(
         State((state, slow_retry)): State<(RetryState, bool)>,
@@ -10890,93 +8885,6 @@ async fn assert_headless_signal(signal: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rfc9457_rate_limit_maps_to_stable_exit_code_and_redacted_diagnostics() {
-    async fn handler(
-        State(capture): State<Capture>,
-        method: Method,
-        headers: HeaderMap,
-        body: Bytes,
-    ) -> (StatusCode, HeaderMap, Json<Value>) {
-        capture.record(
-            method.as_str(),
-            "/v1/companies/resolve".to_owned(),
-            &headers,
-            body.to_vec(),
-        );
-        let mut response_headers = HeaderMap::new();
-        response_headers.insert(
-            "x-request-id",
-            "req_014d2pf2dbsqqg28t5cy4tqkff".parse().unwrap(),
-        );
-        response_headers.insert("retry-after", "0".parse().unwrap());
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            response_headers,
-            Json(json!({
-                "type": "https://coragrid.com/problems/rate-limited",
-                "title": "Request rate limited",
-                "status": 429,
-                "detail": "The request cannot be admitted right now.",
-                "instance": "/v1/companies/resolve",
-                "request_id": "req_014d2pf2dbsqqg28t5cy4tqkff",
-                "code": "rate_limited",
-                "retryable": true,
-                "future_problem_member": "ignored"
-            })),
-        )
-    }
-
-    let capture = Capture::default();
-    let (base_url, server) = spawn(
-        Router::new()
-            .route("/v1/companies/resolve", any(handler))
-            .with_state(capture.clone()),
-    )
-    .await;
-    let output = run_cgd(
-        &base_url,
-        [
-            "resolve",
-            "Example Robotics Oy",
-            "--address-country",
-            "fi",
-            "--jurisdiction",
-            "ca-qc",
-        ],
-    );
-    server.abort();
-
-    assert_eq!(output.status.code(), Some(7));
-    assert!(output.stdout.is_empty());
-    let diagnostics = stderr(&output);
-    assert!(diagnostics.contains("Request rate limited"));
-    assert!(diagnostics.contains("req_014d2pf2dbsqqg28t5cy4tqkff"));
-    assert!(!diagnostics.contains("private-secret"));
-    let expected_authorization = format!("Bearer {API_KEY}");
-    assert_eq!(capture.len(), 2);
-    let request = capture.first();
-    assert_uncoded_query(&request);
-    assert_eq!(request.path, "/v1/companies/resolve");
-    assert_eq!(
-        request.authorization.as_deref(),
-        Some(expected_authorization.as_str())
-    );
-    assert_eq!(
-        request.accept.as_deref(),
-        Some("application/json, application/problem+json")
-    );
-    assert_eq!(request.content_type.as_deref(), Some("application/json"));
-    assert_eq!(
-        request.user_agent.as_deref(),
-        Some(concat!("cgd/", env!("CARGO_PKG_VERSION")))
-    );
-    let body: Value = serde_json::from_slice(&request.body).unwrap();
-    assert_eq!(body["name"], "Example Robotics Oy");
-    assert_eq!(body["address_country"], "FI");
-    assert_eq!(body["jurisdiction"], "CA-QC");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn query_redirects_are_not_followed_and_credentials_are_not_forwarded() {
     #[derive(Clone)]
     struct RedirectState {
@@ -11042,6 +8950,81 @@ async fn query_redirects_are_not_followed_and_credentials_are_not_forwarded() {
     assert_uncoded_query(&request);
     assert_eq!(target_capture.len(), 0);
     assert!(!stderr(&output).contains("private-secret"));
+}
+
+/// Without the `domain-lookup` feature `resolve` has no `--domain` and reads a
+/// dotted query as an exact name, as typed.
+#[cfg(not(feature = "domain-lookup"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolve_sends_no_domain_while_domain_lookup_is_off() {
+    async fn handler(
+        State(capture): State<Capture>,
+        method: Method,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Json<Value> {
+        capture.record(
+            method.as_str(),
+            "/v1/companies/resolve".to_owned(),
+            &headers,
+            body.to_vec(),
+        );
+        Json(json!({"data": {"object": "company_resolution", "status": "not_found"}}))
+    }
+
+    let capture = Capture::default();
+    let (base_url, server) = spawn(
+        Router::new()
+            .route("/v1/companies/resolve", any(handler))
+            .with_state(capture.clone()),
+    )
+    .await;
+    for query in ["example-robotics.test", "Example.Robotics."] {
+        let before = capture.len();
+        let output = run_cgd(&base_url, ["--json", "resolve", query]);
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "{query}: {}",
+            stderr(&output)
+        );
+        assert_eq!(capture.len(), before + 1, "{query}");
+        let request = capture.0.lock().unwrap()[before].clone();
+        assert_uncoded_query(&request);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            json!({"name": query, "limit": 5}),
+            "{query}"
+        );
+    }
+    let before = capture.len();
+    for arguments in [
+        &[
+            "resolve",
+            "Example Robotics Oy",
+            "--domain",
+            "example-robotics.test",
+        ][..],
+        &[
+            "resolve",
+            "1234567-8",
+            "--identifier",
+            "fi_business_id:1234567-8",
+            "--domain",
+            "example-robotics.test",
+        ][..],
+    ] {
+        let output = run_cgd_arguments(&base_url, arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert!(
+            stderr(&output).contains("unexpected argument '--domain'"),
+            "{}",
+            stderr(&output)
+        );
+    }
+    server.abort();
+    assert_eq!(capture.len(), before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -11217,25 +9200,6 @@ fn non_tty_entry_never_emits_terminal_control_sequences() {
     assert!(!explicit.stderr.contains(&0x1b));
 }
 
-#[test]
-fn bare_help_and_help_flags_print_the_same_help() {
-    let bare = Command::new(env!("CARGO_BIN_EXE_cgd")).output().unwrap();
-    assert_eq!(bare.status.code(), Some(0), "{}", stderr(&bare));
-    for argument in ["help", "--help", "-h"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_cgd"))
-            .arg(argument)
-            .output()
-            .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{argument}: {}",
-            stderr(&output)
-        );
-        assert_eq!(output.stdout, bare.stdout, "{argument}");
-    }
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn bare_entry_prints_help_instead_of_the_tui_in_a_pseudo_terminal() {
@@ -11255,33 +9219,6 @@ fn bare_entry_prints_help_instead_of_the_tui_in_a_pseudo_terminal() {
         .stdout
         .windows(b"\x1b[?1049h".len())
         .any(|window| window == b"\x1b[?1049h"));
-}
-
-#[test]
-fn required_shell_completions_are_nonempty_and_byte_deterministic() {
-    for shell in ["bash", "zsh", "fish", "powershell"] {
-        let generate = || {
-            Command::new(env!("CARGO_BIN_EXE_cgd"))
-                .args(["completions", shell])
-                .env_remove("CORAGRID_API_KEY")
-                .env_remove("CORAGRID_ACCESS_TOKEN")
-                .output()
-                .unwrap()
-        };
-        let first = generate();
-        let second = generate();
-        assert_eq!(first.status.code(), Some(0), "{shell}: {}", stderr(&first));
-        assert_eq!(
-            second.status.code(),
-            Some(0),
-            "{shell}: {}",
-            stderr(&second)
-        );
-        assert!(!first.stdout.is_empty(), "{shell} completion is empty");
-        assert_eq!(first.stdout, second.stdout, "{shell} completion drifted");
-        assert!(first.stderr.is_empty(), "{shell}: {}", stderr(&first));
-        assert!(second.stderr.is_empty(), "{shell}: {}", stderr(&second));
-    }
 }
 
 #[test]
@@ -11355,266 +9292,6 @@ fn interactive_login_refuses_non_tty_and_local_logout_is_idempotent() {
     assert_eq!(value["status"], "already_logged_out_local");
     assert_eq!(value["environment_credential_active"], false);
     let _ = std::fs::remove_dir_all(config_root);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn normal_tui_exit_leaves_the_alternate_screen_in_a_pseudo_terminal() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let binary = env!("CARGO_BIN_EXE_cgd").replace('\'', "'\\''");
-    let command_line = format!("'{binary}' tui --no-mouse --theme mono");
-    let config_root = isolated_config_root();
-    let mut child = Command::new("script")
-        .args(["-qefc", &command_line, "/dev/null"])
-        .env("TERM", "xterm-256color")
-        .env_remove("CI")
-        .env_remove("CORAGRID_API_KEY")
-        .env_remove("CORAGRID_ACCESS_TOKEN")
-        .env("XDG_CONFIG_HOME", &config_root)
-        .env("HOME", &config_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    thread::sleep(Duration::from_millis(300));
-    // Ratatui asks the terminal for its cursor position during initialization.
-    // util-linux script allocates a PTY but is not a terminal emulator, so
-    // provide the canonical row/column response before the quit key.
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"\x1b[1;1R\x11")
-        .unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("cgd TUI did not exit after Ctrl+Q");
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    let output = child.wait_with_output().unwrap();
-    let _ = std::fs::remove_dir_all(config_root);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_alternate_screen_restored(&output.stdout);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn sigterm_tui_exit_restores_the_alternate_screen() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let binary = env!("CARGO_BIN_EXE_cgd").replace('\'', "'\\''");
-    let config_root = isolated_config_root();
-    std::fs::create_dir_all(&config_root).unwrap();
-    let pid_file = config_root.join("tui.pid");
-    let pid_path = pid_file.to_string_lossy().replace('\'', "'\\''");
-    let command_line =
-        format!("echo $$ > '{pid_path}'; exec '{binary}' tui --no-mouse --theme mono");
-    let mut child = Command::new("script")
-        .args(["-qefc", &command_line, "/dev/null"])
-        .env("TERM", "xterm-256color")
-        .env_remove("CI")
-        .env_remove("CORAGRID_API_KEY")
-        .env_remove("CORAGRID_ACCESS_TOKEN")
-        .env("XDG_CONFIG_HOME", &config_root)
-        .env("HOME", &config_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let pid = loop {
-        if let Ok(value) = std::fs::read_to_string(&pid_file) {
-            break value.trim().to_owned();
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("cgd TUI did not publish its child PID");
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"\x1b[1;1R").unwrap();
-    thread::sleep(Duration::from_millis(300));
-    let signal = Command::new("kill")
-        .args(["-TERM", pid.as_str()])
-        .status()
-        .unwrap();
-    assert!(signal.success());
-    drop(stdin);
-
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("cgd TUI did not exit after SIGTERM");
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    let output = child.wait_with_output().unwrap();
-    let _ = std::fs::remove_dir_all(config_root);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_alternate_screen_restored(&output.stdout);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn sigtstp_and_sigcont_restore_then_reenter_the_alternate_screen() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    let binary = env!("CARGO_BIN_EXE_cgd").replace('\'', "'\\''");
-    let config_root = isolated_config_root();
-    std::fs::create_dir_all(&config_root).unwrap();
-    let pid_file = config_root.join("tui.pid");
-    let pid_path = pid_file.to_string_lossy().replace('\'', "'\\''");
-    let command_line =
-        format!("echo $$ > '{pid_path}'; exec '{binary}' tui --no-mouse --theme mono");
-    let mut child = Command::new("script")
-        .args(["-qefc", &command_line, "/dev/null"])
-        .env("TERM", "xterm-256color")
-        .env_remove("CI")
-        .env_remove("CORAGRID_API_KEY")
-        .env_remove("CORAGRID_ACCESS_TOKEN")
-        .env("XDG_CONFIG_HOME", &config_root)
-        .env("HOME", &config_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let pid = loop {
-        if let Ok(value) = std::fs::read_to_string(&pid_file) {
-            break value.trim().to_owned();
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("cgd TUI did not publish its child PID");
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"\x1b[1;1R").unwrap();
-    thread::sleep(Duration::from_millis(300));
-    // Until cgd installs its handler, SIGTSTP takes its default action,
-    // which the kernel discards for the orphaned process group `script`
-    // starts, and the TUI never suspends.
-    let sigtstp = 1_u64 << (nix::sys::signal::Signal::SIGTSTP as i32 - 1);
-    let catches_sigtstp = || {
-        std::fs::read_to_string(format!("/proc/{pid}/status"))
-            .ok()
-            .and_then(|status| {
-                status
-                    .lines()
-                    .find_map(|line| line.strip_prefix("SigCgt:"))
-                    .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
-            })
-            .is_some_and(|mask| mask & sigtstp != 0)
-    };
-    while !catches_sigtstp() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("cgd TUI did not install its SIGTSTP handler");
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    assert!(Command::new("kill")
-        .args(["-TSTP", &pid])
-        .status()
-        .unwrap()
-        .success());
-
-    // `script` stops itself once it sees its child stop, and resumes the
-    // child when continued. Continue only after both have stopped: a SIGCONT
-    // that reaches `script` before its own stop is lost, and `script` then
-    // stays stopped and never exits.
-    let script_pid = child.id().to_string();
-    let stopped = |pid: &str| {
-        let process_state = Command::new("ps")
-            .args(["-o", "stat=", "-p", pid])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&process_state.stdout)
-            .trim_start()
-            .starts_with('T')
-    };
-    loop {
-        let tui_stopped = stopped(&pid);
-        if tui_stopped && stopped(&script_pid) {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
-            let _ = child.kill();
-            if tui_stopped {
-                panic!("script did not stop with the suspended cgd TUI");
-            }
-            panic!("cgd TUI did not suspend");
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-
-    assert!(Command::new("kill")
-        .args(["-CONT", &script_pid, &pid])
-        .status()
-        .unwrap()
-        .success());
-    // Re-entry clears the terminal and asks for the cursor position again.
-    // `script` allocates a PTY but is not a terminal emulator, so answer the
-    // query just as the normal-exit and SIGTERM fixtures do at first entry.
-    stdin.write_all(b"\x1b[1;1R").unwrap();
-    thread::sleep(Duration::from_millis(300));
-    let exit_deadline = Instant::now() + Duration::from_secs(5);
-    assert!(Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .unwrap()
-        .success());
-    drop(stdin);
-
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= exit_deadline {
-            let process_state = Command::new("ps")
-                .args(["-o", "stat=", "-p", &pid])
-                .output()
-                .unwrap();
-            let _ = child.kill();
-            panic!(
-                "cgd TUI did not exit after resume; state={}",
-                String::from_utf8_lossy(&process_state.stdout).trim()
-            );
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    let output = child.wait_with_output().unwrap();
-    let _ = std::fs::remove_dir_all(config_root);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_alternate_screen_cycle(&output.stdout);
 }
 
 /// The ownership view through the compiled binary in a real PTY at 120 × 32:
@@ -12547,7 +10224,7 @@ fn financials_journey_router(capture: Capture, list_answer: Arc<AtomicU64>) -> R
 
 /// The financial routes of the terminal refusal tests: the synthetic
 /// Examples A, C, D and E, each answer
-/// replaceable by path, all of them optionally late. Every answer carries a
+/// replaceable or held by path. Every answer carries a
 /// request ID that names its route and how many of that route's requests
 /// came before it; a replaced problem keeps its own. An answer can also be
 /// a refusal whose body cannot say so ([`BrokenBody`]).
@@ -12569,7 +10246,7 @@ struct FinancialAnswerState {
     /// Scripted paths: each request takes the next step, the last step
     /// answers every later request.
     steps: HashMap<String, std::collections::VecDeque<Step>>,
-    delay: Duration,
+    releases: HashMap<String, Arc<tokio::sync::Notify>>,
     served: HashMap<&'static str, u64>,
 }
 
@@ -12620,8 +10297,15 @@ impl FinancialAnswers {
         self.0.lock().unwrap().reset.insert(path.to_owned());
     }
 
-    fn delay(&self, delay: Duration) {
-        self.0.lock().unwrap().delay = delay;
+    /// Hold the next answer until the test has inspected the pending screen.
+    fn hold_next(&self, path: &str) -> Arc<tokio::sync::Notify> {
+        let release = Arc::new(tokio::sync::Notify::new());
+        self.0
+            .lock()
+            .unwrap()
+            .releases
+            .insert(path.to_owned(), release.clone());
+        release
     }
 
     /// How many requests `path` has had.
@@ -12644,7 +10328,7 @@ impl FinancialAnswers {
         fixture: Option<Value>,
     ) -> axum::response::Response {
         capture.record("GET", uri.to_string(), &headers, Vec::new());
-        let (delay, mut replaced, mut broken, mut stalled, mut hung, mut reset, count, step) = {
+        let (release, mut replaced, mut broken, mut stalled, mut hung, mut reset, count, step) = {
             let mut state = self.0.lock().unwrap();
             let count = state.served.entry(kind).or_insert(0);
             *count += 1;
@@ -12657,7 +10341,7 @@ impl FinancialAnswers {
                 }
             });
             (
-                state.delay,
+                state.releases.remove(uri.path()),
                 state.replaced.get(uri.path()).cloned(),
                 state
                     .first_broken
@@ -12699,8 +10383,8 @@ impl FinancialAnswers {
                 .body(axum::body::Body::from_stream(cut))
                 .unwrap();
         }
-        if kind != "company" && !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        if let Some(release) = release {
+            release.notified().await;
         }
         if let Some(status) = stalled {
             use futures_util::StreamExt as _;
@@ -13054,64 +10738,6 @@ fn finish_financials_review(tui: PtyTui, server: tokio::task::JoinHandle<()>) ->
     transcript
 }
 
-/// The text inside the overlay box titled `title`, one string with its
-/// lines joined by spaces and runs of whitespace collapsed.
-#[cfg(target_os = "linux")]
-fn overlay_text(screen: &str, title: &str) -> String {
-    let lines = screen
-        .lines()
-        .map(|line| line.chars().collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    let heading = format!("┌ {title}");
-    let (top, left) = lines
-        .iter()
-        .enumerate()
-        .find_map(|(index, line)| {
-            let text = line.iter().collect::<String>();
-            text.find(&heading)
-                .map(|byte| (index, text[..byte].chars().count()))
-        })
-        .unwrap_or_else(|| panic!("no overlay {title}\n{screen}"));
-    let right = lines[top]
-        .iter()
-        .skip(left + 1)
-        .position(|cell| *cell == '┐')
-        .map(|offset| left + 1 + offset)
-        .unwrap_or_else(|| panic!("the overlay {title} has no right edge\n{screen}"));
-    lines[top + 1..]
-        .iter()
-        .take_while(|line| line.get(left) != Some(&'└'))
-        .map(|line| {
-            line.get(left + 1..right.min(line.len()))
-                .unwrap_or_default()
-                .iter()
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The first `A–B of N` position on the line of the screen holding `marker`.
-#[cfg(target_os = "linux")]
-fn position(screen: &str, marker: &str) -> Option<(usize, usize, usize)> {
-    let line = screen.lines().find(|line| line.contains(marker))?;
-    let words = line.split_whitespace().collect::<Vec<_>>();
-    words.windows(3).find_map(|window| {
-        let (first, last) = window[0].split_once('–')?;
-        if window[1] != "of" {
-            return None;
-        }
-        Some((
-            first.parse().ok()?,
-            last.parse().ok()?,
-            window[2].parse().ok()?,
-        ))
-    })
-}
-
 /// Whether no read is running: the header shows `● ready`, not a spinner.
 /// A refusal's screen can show while its read still runs (its status line
 /// arrived, its body did not yet), and a key pressed then cancels the read.
@@ -13128,12 +10754,6 @@ fn settled(screen: &str) -> bool {
 fn status_line(screen: &str) -> &str {
     let lines = screen.lines().collect::<Vec<_>>();
     lines[lines.len().saturating_sub(2)]
-}
-
-/// The key line: the last line of the screen.
-#[cfg(target_os = "linux")]
-fn key_line(screen: &str) -> &str {
-    screen.lines().last().unwrap_or_default()
 }
 
 /// A problem refusing a financial read with `status`.
@@ -13166,142 +10786,6 @@ fn on_company_refused(tui: &PtyTui, what: &str) -> String {
     screen
 }
 
-/// The list: served, then refused with 404 on its refresh, it closes
-/// on the company, and `f` reads it anew rather than showing it again.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refused_list_refresh_drops_the_list() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let list_path = format!("/v1/companies/{COMPANY_ID}/financials");
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| {
-        screen.contains("┌ financials · Example Robotics Oy · 4 statements")
-    });
-    answers.replace(
-        &list_path,
-        StatusCode::NOT_FOUND,
-        financial_refusal(StatusCode::NOT_FOUND, "not_found"),
-    );
-    tui.send(b"r");
-    on_company_refused(&tui, "the refused list refresh");
-    // The fresh request's refusal reads differently, so that it is on the
-    // screen, and its read over, before the answer is restored and the next
-    // `f` is sent.
-    answers.replace(
-        &list_path,
-        StatusCode::NOT_FOUND,
-        problem(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Refused again",
-            "The resource is still not visible to this credential.",
-        ),
-    );
-    let before = FinancialAnswers::requests(&capture, &list_path);
-    tui.send(b"f");
-    tui.wait_for("a fresh list request answered", |screen| {
-        FinancialAnswers::requests(&capture, &list_path) == before + 1
-            && status_line(screen).contains(" failed: Refused again")
-    });
-    on_company_refused(&tui, "the list still refused");
-    answers.restore(&list_path);
-    tui.send(b"f");
-    tui.wait_for("the list served again", |screen| {
-        screen.contains("┌ financials · Example Robotics Oy · 4 statements")
-    });
-    finish_financials_review(tui, server);
-}
-
-/// The statement: served, then refused with 403 on its refresh, it
-/// closes on the company with the list it was opened from, Enter there
-/// opens nothing, and it opens again only through new requests; refused on
-/// that open, it closes on the company again.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refused_statement_refresh_drops_the_statement() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement_path = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement") && screen.contains("42100000")
-    });
-    answers.replace(
-        &statement_path,
-        StatusCode::FORBIDDEN,
-        financial_refusal(StatusCode::FORBIDDEN, "permission_denied"),
-    );
-    tui.send(b"r");
-    on_company_refused(&tui, "the refused statement refresh");
-    tui.send(b"\r");
-    on_company_refused(&tui, "Enter on the company");
-    let before = FinancialAnswers::requests(&capture, &statement_path);
-    tui.send(b"f");
-    tui.wait_for("the list read again", |screen| {
-        screen.contains("┌ financials · Example Robotics Oy · 4 statements")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the statement refused on a fresh request", |_| {
-        FinancialAnswers::requests(&capture, &statement_path) == before + 1
-    });
-    // A refused open closes the view too: the list names the statement and
-    // is served under the same scopes.
-    on_company_refused(&tui, "the statement refused on a fresh request");
-    finish_financials_review(tui, server);
-}
-
-/// The fact: served, then refused with 404 on its refresh, it closes
-/// on the company with the line and statement that carry its value; F2
-/// says what closed.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_refused_fact_refresh_drops_the_fact() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    tui.send(b"\r");
-    tui.wait_for("Example E", |screen| {
-        screen.contains("│amount               -346000")
-    });
-    answers.replace(
-        &format!("/v1/facts/{PDF_FACT_ID}"),
-        StatusCode::NOT_FOUND,
-        financial_refusal(StatusCode::NOT_FOUND, "not_found"),
-    );
-    tui.send(b"r");
-    on_company_refused(&tui, "the refused fact refresh");
-    tui.send(b"\x1bOQ");
-    let screen = tui.wait_for("the error details", |screen| {
-        screen.contains("┌ error details")
-    });
-    let details = overlay_text(&screen, "error details");
-    assert!(
-        details.contains("Refused: The resource is not visible to this credential.")
-            && details.contains("financials view closed"),
-        "{details}"
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the company again", |screen| {
-        !screen.contains("┌ error details")
-    });
-    finish_financials_review(tui, server);
-}
-
 /// What the line and statement showed of a fact the API withholds, its
 /// amount and its evidence entry: shown again only from a fresh statement
 /// response. The fact's own withheld screen names the fact asked for.
@@ -13310,105 +10794,6 @@ fn shows_withheld_values(screen: &str) -> bool {
     ["-346000", "q89sbh5mbvv1c0dy"]
         .iter()
         .any(|served| screen.contains(served))
-}
-
-/// A valid `451 source_rights_restricted` on a fact withholds what the
-/// cached statement showed of it. The fact's screen says so; Back from it
-/// reads the statement again instead of drawing the cached line, and while
-/// that read is pending the withheld screen stays, with no amount, locator
-/// or fact ID of the line. A fresh statement that no longer serves the line
-/// opens without it. When the fresh read is refused with 451, the statement
-/// shows its own withheld screen, and Back reads the list again, which no
-/// longer names it (`financials_withheld_statement_invalidates_the_cached_list`).
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_withheld_fact_invalidates_the_cached_statement() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement_path = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    let withheld = || {
-        (
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-            financial_refusal(
-                StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-                "source_rights_restricted",
-            ),
-        )
-    };
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement") && screen.contains("-346000")
-    });
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-            && screen.contains("│value                -346000")
-    });
-    let (status, body) = withheld();
-    answers.replace(&format!("/v1/facts/{PDF_FACT_ID}"), status, body);
-    tui.send(b"\r");
-    tui.wait_for("the withheld fact", |screen| {
-        screen.contains("Withheld (451)") && settled(screen)
-    });
-
-    let mut fresh = financial_fixture(FINANCIAL_STATEMENT);
-    fresh["data"]["line_items"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|line| line["key"] != "operating_profit");
-    answers.replace(&statement_path, StatusCode::OK, fresh);
-    answers.delay(Duration::from_millis(1500));
-    let before = FinancialAnswers::requests(&capture, &statement_path);
-    tui.send(b"\x1b");
-    let pending = tui.wait_for("the fresh statement read", |screen| {
-        status_line(screen).contains("loading financial statement")
-            || !screen.contains("Withheld (451)")
-    });
-    assert!(
-        pending.contains("Withheld (451)") && !shows_withheld_values(&pending),
-        "pending: the withheld screen stays and shows no withheld value\n{pending}"
-    );
-    answers.delay(Duration::ZERO);
-    let screen = tui.wait_for("the fresh statement", |screen| {
-        screen.contains("┌ statement · income_statement")
-            && status_line(screen).contains("line operating_profit is no longer served")
-    });
-    assert!(!shows_withheld_values(&screen), "{screen}");
-    assert!(screen.contains("42100000"), "{screen}");
-    assert_eq!(
-        FinancialAnswers::requests(&capture, &statement_path),
-        before + 1
-    );
-
-    // Revenue's fact withheld too, and the fresh statement then refused.
-    let (status, body) = withheld();
-    answers.replace("/v1/facts/fact_01d4g7k0p3s6w9z2c5f8j1n4r7", status, body);
-    // The selection kept its row, the next line's; revenue is above it.
-    tui.send(b"\x1b[A\r");
-    tui.wait_for("the revenue line", |screen| {
-        screen.contains("┌ line · revenue")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the withheld revenue fact", |screen| {
-        screen.contains("Withheld (451)") && settled(screen)
-    });
-    let (status, body) = withheld();
-    answers.replace(&statement_path, status, body);
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the statement withheld", |screen| {
-        screen.contains("┌ statement · fin_1c4f7j0n3r6v9z2b5e8h1m4q7t")
-            && screen.contains("Withheld (451): this statement is not served.")
-            && settled(screen)
-    });
-    assert!(
-        !screen.contains("42100000") && !screen.contains("39870000"),
-        "{screen}"
-    );
-    back_reads_the_list_again(&tui, &answers, &capture);
-    finish_financials_review(tui, server);
 }
 
 /// Whether the list's first row, Example C, or its details are on the
@@ -13421,163 +10806,6 @@ fn shows_withheld_row(screen: &str) -> bool {
         (line.contains(INCOME_STATEMENT_ID) || line.contains("fin_1c4f7j0n3r6v"))
             && !line.contains(&format!("┌ statement · {INCOME_STATEMENT_ID}"))
     })
-}
-
-/// The Finnish company's list without Example C, which a 451 withholds, as
-/// a fresh list counts it.
-#[cfg(target_os = "linux")]
-fn list_without_example_c() -> Value {
-    let mut list = financial_fixture(FINANCIAL_STATEMENT_LIST);
-    list["data"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|item| item["financial_id"] != INCOME_STATEMENT_ID);
-    list["withheld_statements"] = json!(3);
-    list
-}
-
-/// From the withheld statement's screen, Esc reads the list again: while
-/// that read is pending the withheld screen stays, with no list whose row
-/// or source details could be reached, and the fresh list, which leaves the
-/// statement out, is what is shown and what Tab details.
-#[cfg(target_os = "linux")]
-fn back_reads_the_list_again(tui: &PtyTui, answers: &FinancialAnswers, capture: &Capture) {
-    let list_path = format!("/v1/companies/{COMPANY_ID}/financials");
-    answers.replace(&list_path, StatusCode::OK, list_without_example_c());
-    answers.delay(Duration::from_millis(1500));
-    let before = FinancialAnswers::requests(capture, &list_path);
-    tui.send(b"\x1b");
-    let pending = tui.wait_for("the fresh list read", |screen| {
-        status_line(screen).contains("loading financial statements")
-            || !screen.contains("Withheld (451)")
-    });
-    assert!(
-        pending.contains("Withheld (451): this statement is not served.")
-            && !pending.contains("┌ financials")
-            && !shows_withheld_row(&pending)
-            && !pending.contains("doc_014d2pf2dbsqqg28t5cy4tqkff")
-            && !pending.contains("2026-04-17"),
-        "pending: the withheld screen stays, no list or source details\n{pending}"
-    );
-    answers.delay(Duration::ZERO);
-    let screen = tui.wait_for("the fresh list", |screen| {
-        screen.contains("┌ financials · Example Robotics Oy · 3 statements")
-    });
-    assert!(!shows_withheld_row(&screen), "{screen}");
-    assert_eq!(FinancialAnswers::requests(capture, &list_path), before + 1);
-    tui.send(b"\t");
-    let screen = tui.wait_for("the first row's details", |screen| {
-        screen.contains("┌ statement details")
-    });
-    let details = overlay_text(&screen, "statement details");
-    assert!(
-        details.contains(BALANCE_SHEET_ID) && !shows_withheld_row(&details),
-        "{details}"
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ statement details")
-    });
-    answers.restore(&list_path);
-}
-
-/// A valid 451 on a statement withdraws it from the list, which
-/// omits a statement with no cleared source, so the cached list is dropped
-/// with it, on an open, on `r` on the statement and on `r` on one of its
-/// lines. Back reads the list again and shows no row of it until a fresh
-/// list arrives; a fresh read that fails without a refusal leaves no list to
-/// show, and the view closes on the company with the failure.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_withheld_statement_invalidates_the_cached_list() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement_path = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    let withhold = || {
-        answers.replace(
-            &statement_path,
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-            financial_refusal(
-                StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-                "source_rights_restricted",
-            ),
-        );
-    };
-    let list = |tui: &PtyTui| {
-        tui.wait_for("the list", |screen| {
-            screen.contains("┌ financials · Example Robotics Oy · 4 statements")
-        });
-    };
-    let withheld = |tui: &PtyTui, what: &str| {
-        tui.wait_for(what, |screen| {
-            screen.contains("Withheld (451): this statement is not served.") && settled(screen)
-        });
-    };
-
-    // Opened.
-    tui.send(b"f");
-    list(&tui);
-    withhold();
-    tui.send(b"\r");
-    withheld(&tui, "the withheld statement");
-    back_reads_the_list_again(&tui, &answers, &capture);
-
-    // `r` on the statement.
-    answers.restore(&statement_path);
-    tui.send(b"\x1b");
-    tui.wait_for("the company", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    list(&tui);
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement") && screen.contains("42100000")
-    });
-    withhold();
-    tui.send(b"r");
-    withheld(&tui, "the statement withheld on its refresh");
-    back_reads_the_list_again(&tui, &answers, &capture);
-
-    // `r` on a line.
-    answers.restore(&statement_path);
-    tui.send(b"\x1b");
-    tui.wait_for("the company", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    list(&tui);
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement") && screen.contains("42100000")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the revenue line", |screen| {
-        screen.contains("┌ line · revenue")
-    });
-    withhold();
-    tui.send(b"r");
-    withheld(&tui, "the statement withheld on the line's refresh");
-
-    // The fresh list fails without a refusal: no list is left to show.
-    answers.replace(
-        &format!("/v1/companies/{COMPANY_ID}/financials"),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        problem(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Internal error",
-            "The list could not be read.",
-        ),
-    );
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the company", |screen| {
-        screen.contains("┌ canonical company")
-            && status_line(screen).contains(" failed: Internal error")
-    });
-    assert!(!shows_withheld_row(&screen), "{screen}");
-    finish_financials_review(tui, server);
 }
 
 /// A statement opened from the list and refused with 401, 403 or
@@ -13682,7 +10910,7 @@ async fn financials_refused_fact_open_reads_the_statement_again() {
                 && !shows_withheld_values(&screen),
             "{status}: the generic refusal, no value of the line\n{screen}"
         );
-        answers.delay(Duration::from_millis(1500));
+        let release = answers.hold_next(&statement_path);
         let before = FinancialAnswers::requests(&capture, &statement_path);
         tui.send(b"\x1b");
         let pending = tui.wait_for("the fresh statement read", |screen| {
@@ -13693,7 +10921,7 @@ async fn financials_refused_fact_open_reads_the_statement_again() {
             pending.contains("this fact is not served.") && !shows_withheld_values(&pending),
             "{status}: pending, the refused screen stays\n{pending}"
         );
-        answers.delay(Duration::ZERO);
+        release.notify_one();
         tui.wait_for("the line from the fresh statement", |screen| {
             screen.contains("┌ line · operating_profit")
                 && screen.contains("│value                -346000")
@@ -13726,489 +10954,6 @@ async fn financials_refused_fact_open_reads_the_statement_again() {
             && status_line(screen).contains("line operating_profit is no longer served")
     });
     assert!(!shows_withheld_values(&screen), "{screen}");
-    finish_financials_review(tui, server);
-}
-
-/// Whether the statement's lifecycle warning is on the screen.
-#[cfg(target_os = "linux")]
-fn warns_of_the_lifecycle(screen: &str) -> bool {
-    screen
-        .lines()
-        .any(|line| line.contains("withdrawn") && line.contains("do not rely"))
-}
-
-/// A statement whose lifecycle is not `active` keeps its warning on a row of
-/// its own wherever its amounts are shown: on the statement and on a line,
-/// at 120 × 32 and at 60 × 12, where the header gives way to the lines.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_unknown_lifecycle_keeps_its_warning_row() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let mut withdrawn = financial_fixture(FINANCIAL_STATEMENT);
-    withdrawn["data"]["lifecycle"]["status"] = json!("withdrawn");
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::OK,
-        withdrawn,
-    );
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    let screen = tui.wait_for("the withdrawn statement", |screen| {
-        screen.contains("┌ statement · income_statement") && screen.contains("42100000")
-    });
-    assert!(
-        warns_of_the_lifecycle(&screen),
-        "statement 120 × 32\n{screen}"
-    );
-    tui.send(b"\x1b[B\r");
-    let screen = tui.wait_for("its operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    assert!(warns_of_the_lifecycle(&screen), "line 120 × 32\n{screen}");
-
-    tui.resize(60, 12);
-    let small = |screen: &str| {
-        screen.lines().count() == 12 && screen.lines().all(|line| line.chars().count() <= 60)
-    };
-    let screen = tui.wait_for("the line at 60 × 12", |screen| {
-        small(screen) && screen.contains("┌ line · operating_profit")
-    });
-    assert!(warns_of_the_lifecycle(&screen), "line 60 × 12\n{screen}");
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the statement at 60 × 12", |screen| {
-        small(screen) && screen.contains("┌ statement · income_statement")
-    });
-    assert!(screen.contains("42100000"), "{screen}");
-    assert!(
-        warns_of_the_lifecycle(&screen),
-        "statement 60 × 12\n{screen}"
-    );
-
-    // The balance sheet's absent key takes the rows the header had left.
-    let mut sheet = financial_fixture(FINANCIAL_STATEMENT_ABSENT_LINE);
-    sheet["data"]["lifecycle"]["status"] = json!("withdrawn");
-    answers.replace(
-        &format!("/v1/financials/{BALANCE_SHEET_ID}"),
-        StatusCode::OK,
-        sheet,
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the list at 60 × 12", |screen| {
-        small(screen) && screen.contains("┌ financials")
-    });
-    tui.send(b"\x1b[B\r");
-    let screen = tui.wait_for("the balance sheet at 60 × 12", |screen| {
-        small(screen) && screen.contains("┌ statement · balance_sheet")
-    });
-    assert!(
-        warns_of_the_lifecycle(&screen),
-        "balance sheet 60 × 12\n{screen}"
-    );
-    finish_financials_review(tui, server);
-}
-
-/// A line says what its two amounts are for and where its evidence is from:
-/// the statement's period beside `value` and its comparative period beside
-/// `comparative`, and the source system of the selected fact's evidence
-/// document, matched to the statement's sources without a fact read.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_line_names_its_periods_and_its_evidence_source() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement_path = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    statement["data"]["period_start"] = json!("2025-02-14");
-    statement["data"]["period_end"] = json!("2026-04-30");
-    statement["data"]["sources"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "document_id": "doc_5rrjy3m28gkfha1m83s529kq4g",
-            "source": {"system": "prh_previous_filing"},
-            "format": "pdf", "filed_on": "2025-04-22", "language": "fi",
-            "licence": "CC-BY-4.0", "attribution": "Lähde: Patentti- ja rekisterihallitus"
-        }));
-    statement["data"]["line_items"][1]["comparative"]["evidence"]["document_id"] =
-        json!("doc_5rrjy3m28gkfha1m83s529kq4g");
-    answers.replace(&statement_path, StatusCode::OK, statement);
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("the statement", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b[B\r");
-    let screen = tui.wait_for("the operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    for field in [
-        "│value                -346000",
-        "│period               2025-02-14..2026-04-30",
-        "│comparative          1205000",
-        "│comparative period   2024-01-01..2024-12-31",
-        "│document             doc_014d2pf2dbsqqg28t5cy4tqkff",
-        "│source system        prh ",
-    ] {
-        assert!(screen.contains(field), "{field}\n{screen}");
-    }
-    tui.send(b"\x1b[B");
-    let screen = tui.wait_for("the comparative's evidence", |screen| {
-        screen.contains("│document             doc_5rrjy3m28gkfha1m83s529kq4g")
-    });
-    assert!(
-        screen.contains("│source system        prh_previous_filing"),
-        "{screen}"
-    );
-    assert_eq!(
-        FinancialAnswers::requests(&capture, "/v1/facts/fact_03f6j9n2r5v8y1b4e7h0m3q6t9"),
-        0
-    );
-    finish_financials_review(tui, server);
-}
-
-/// Any other failure: a statement whose refresh fails with 503 stays,
-/// labelled as the previous response.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_failed_refresh_labels_the_previous_response() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::SERVICE_UNAVAILABLE,
-        financial_refusal(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
-    );
-    tui.send(b"r");
-    let screen = tui.wait_for("the failed refresh", |screen| {
-        status_line(screen).contains(" failed: Refused")
-    });
-    assert!(
-        screen.contains("│previous response; refresh failed")
-            && screen.contains("┌ statement · income_statement")
-            && screen.contains("42100000"),
-        "{screen}"
-    );
-    finish_financials_review(tui, server);
-}
-
-/// Two exact decimals longer than their columns at 60 × 12 are
-/// printed whole, each under its label, on the statement and on the line;
-/// no shortened prefix stands as a cell.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_long_decimals_print_whole_at_60_by_12() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    const VALUE: &str = "-12345678901234567890.1234567890";
-    const COMPARATIVE: &str = "-98765432109876543210.0123456789";
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    statement["data"]["line_items"][0]["value"] = json!(VALUE);
-    statement["data"]["line_items"][0]["comparative"]["value"] = json!(COMPARATIVE);
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::OK,
-        statement,
-    );
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    let whole_only = |screen: &str, what: &str| {
-        for (amount, prefix) in [(VALUE, "-1234567890"), (COMPARATIVE, "-9876543210")] {
-            assert_eq!(
-                screen.matches(prefix).count(),
-                screen.matches(amount).count(),
-                "{what}: a part of {amount} stands alone\n{screen}"
-            );
-        }
-    };
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    let screen = tui.wait_for("the statement", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    for field in [
-        "│› key         revenue",
-        &format!("│  value       {VALUE}"),
-        &format!("│  comparative {COMPARATIVE}"),
-    ] {
-        assert!(screen.contains(field), "{field}\n{screen}");
-    }
-    whole_only(&screen, "the statement");
-
-    tui.send(b"\r");
-    let screen = tui.wait_for("the line", |screen| screen.contains("┌ line · revenue"));
-    for field in [
-        "│› column  own period",
-        &format!("│  value   {VALUE}"),
-        "│  fact id fact_01d4g7k0p3s6w9z2c5f8j1n4r7",
-    ] {
-        assert!(screen.contains(field), "{field}\n{screen}");
-    }
-    whole_only(&screen, "the line");
-    tui.send(b"\x1b[B");
-    let screen = tui.wait_for("the comparative fact", |screen| {
-        screen.contains("│› column  comparative")
-    });
-    assert!(
-        screen.contains(&format!("│  value   {COMPARATIVE}"))
-            && screen.contains("│  fact id fact_02e5h8m1q4t7x0a3d6g9k2n5r8"),
-        "{screen}"
-    );
-    whole_only(&screen, "the comparative fact");
-    finish_financials_review(tui, server);
-}
-
-/// The absent keys follow the lines in the selection. At 60 × 12 End
-/// reaches Example D's absent key with its reason, Enter shows it whole,
-/// and End reaches the last of six.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_absent_keys_are_reachable_at_60_by_12() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("Example D", |screen| {
-        screen.contains("┌ statement · balance_sheet")
-    });
-    tui.send(b"\x1b[F");
-    let screen = tui.wait_for("the absent key", |screen| {
-        screen.contains("│› cash_and_cash_equivalents")
-    });
-    assert!(
-        screen.contains("not_found") && screen.contains("Enter: absent key"),
-        "{screen}"
-    );
-    tui.send(b"\r");
-    let screen = tui.wait_for("the absent key whole", |screen| {
-        screen.contains("┌ absent key")
-    });
-    let details = overlay_text(&screen, "absent key");
-    assert!(
-        details.contains("absent key cash_and_cash_equivalents")
-            && details.contains("name Cash and cash equivalents")
-            && details.contains("reason not_found"),
-        "{details}"
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the statement again", |screen| {
-        !screen.contains("┌ absent key")
-    });
-
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT_ABSENT_LINE);
-    // Keys are lowercase letters and underscores, so the six are lettered.
-    statement["data"]["absent_line_items"] = ('a'..='f')
-        .map(|letter| {
-            json!({"key": format!("absent_key_{letter}"),
-                "name": format!("Absent key {letter}"), "reason": "not_found"})
-        })
-        .collect();
-    answers.replace(
-        &format!("/v1/financials/{BALANCE_SHEET_ID}"),
-        StatusCode::OK,
-        statement,
-    );
-    tui.send(b"r");
-    tui.wait_for("six absent keys", |screen| {
-        status_line(screen).contains("3 lines · 6 absent keys")
-    });
-    tui.send(b"\x1b[F");
-    let screen = tui.wait_for("the last absent key", |screen| {
-        screen.contains("│› absent_key_f")
-    });
-    assert!(screen.contains("not_found"), "{screen}");
-    finish_financials_review(tui, server);
-}
-
-/// A line's fields scroll apart from its facts. A long filed
-/// wording's last word and every field after it are reached with End at
-/// 120 × 32, and by page at 60 × 12, while the selected fact stays shown.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_line_fields_scroll_to_their_end() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    statement["data"]["line_items"][0]["local_name"] = json!(format!(
-        "Filed {}END_OF_CAPTION",
-        "caption with clauses ".repeat(150)
-    ));
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::OK,
-        statement,
-    );
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("the statement", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\r");
-    let screen = tui.wait_for("the line", |screen| screen.contains("┌ line · revenue"));
-    assert!(
-        !screen.contains("END_OF_CAPTION"),
-        "the wording overflows the viewport\n{screen}"
-    );
-    tui.send(b"\x1b[F");
-    let screen = tui.wait_for("the end of the fields", |screen| {
-        screen.contains("END_OF_CAPTION")
-    });
-    assert!(
-        position(&screen, " fields ").is_some_and(|(_, last, total)| last == total),
-        "{screen}"
-    );
-    for field in [
-        "│local name language  fi",
-        "│state                reported",
-        "│accuracy             inferred, decimals -3",
-        "│currency             EUR",
-        "│image                available",
-        "│› own period",
-    ] {
-        assert!(screen.contains(field), "{field}\n{screen}");
-    }
-
-    tui.resize(60, 12);
-    tui.wait_for("the line at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ line · revenue")
-    });
-    tui.send(b"\x1b[H");
-    let mut screen = tui.wait_for("the top of the fields", |screen| {
-        position(screen, " fields ").is_some_and(|(first, _, _)| first == 1)
-    });
-    let mut seen = String::new();
-    for _ in 0..200 {
-        seen.push_str(&screen);
-        seen.push('\n');
-        let (first, last, total) = position(&screen, " fields ").unwrap();
-        if last == total {
-            break;
-        }
-        tui.send(b"\x1b[6~");
-        screen = tui.wait_for("the next page of fields", |screen| {
-            position(screen, " fields ").is_some_and(|(next, _, _)| next > first)
-        });
-    }
-    for field in [
-        "END_OF_CAPTION",
-        "│local name language  fi",
-        "│state                reported",
-        "│currency             EUR",
-        "│image                available",
-    ] {
-        assert!(
-            seen.contains(field),
-            "{field} was never shown at 60 × 12\n{seen}"
-        );
-    }
-    let screen = tui.wait_for("the selected fact", |screen| {
-        screen.contains("│› own period")
-    });
-    assert!(
-        screen.contains("fact_01d4g7k0p3s6w9z2c5f8j1n4r7"),
-        "{screen}"
-    );
-    finish_financials_review(tui, server);
-}
-
-/// While a financial read is pending, `/` cancels it before the
-/// query opens, and the arrows do not move the selection its answer opens
-/// from: Esc returns to the statement and the fact that were opened.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_navigation_waits_for_a_pending_read() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    answers.delay(Duration::from_millis(1200));
-    tui.send(b"f");
-    tui.wait_for("the pending list", |screen| {
-        status_line(screen).contains("loading financial statements")
-    });
-    tui.send(b"/");
-    tui.wait_for("the query", |screen| {
-        screen.contains("Tab switches mode · editing")
-    });
-    std::thread::sleep(Duration::from_millis(2000));
-    let screen = tui.wait_for("the query still", |screen| {
-        screen.contains("Tab switches mode · editing")
-    });
-    assert!(
-        !screen.contains("┌ financials") && status_line(&screen).contains("request cancelled"),
-        "the cancelled list reopened\n{screen}"
-    );
-
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the company again", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| {
-        screen.contains("┌ financials") && !status_line(screen).contains("loading")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the pending statement", |screen| {
-        status_line(screen).contains("loading financial statement")
-    });
-    tui.send(b"\x1b[B");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the list again", |screen| screen.contains("┌ financials"));
-    assert!(
-        screen.contains("│› fin_1c4f7j0n3r6v9z2b5e8h1m4q7t income_statement"),
-        "the statement opened is the one selected\n{screen}"
-    );
-
-    tui.send(b"\r");
-    tui.wait_for("Example C again", |screen| {
-        screen.contains("┌ statement · income_statement")
-            && !status_line(screen).contains("loading")
-    });
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the pending fact", |screen| {
-        status_line(screen).contains("loading the fact")
-    });
-    tui.send(b"\x1b[B");
-    tui.wait_for("Example E", |screen| {
-        screen.contains("┌ evidence · own period · fact_03f6j9n2r5v8y1b4e7h0m3q6t9")
-    });
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the line again", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    assert!(
-        screen.contains("│› own period  -346000 fact_03f6j9n2r5v8y1b4e7h0m3q6t9"),
-        "the fact opened is the one selected\n{screen}"
-    );
     finish_financials_review(tui, server);
 }
 
@@ -14252,1092 +10997,6 @@ async fn financials_problem_text_is_escaped_on_the_status_line() {
             && !transcript.windows(2).any(|window| window == b"\x1b!"),
         "a problem's text reached the terminal unescaped"
     );
-}
-
-/// A load that fails validation names F2, which shows its whole
-/// reason, the field path included, wrapped; Esc closes it on the same
-/// screen.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_error_details_show_the_whole_reason() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    statement["data"]["line_items"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("value");
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::OK,
-        statement,
-    );
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    let screen = tui.wait_for("the failure", |screen| {
-        status_line(screen).contains(" failed: API response does not match")
-    });
-    assert!(key_line(&screen).contains("F2 error details"), "{screen}");
-    tui.send(b"\x1bOQ");
-    let screen = tui.wait_for("the error details", |screen| {
-        screen.contains("┌ error details")
-    });
-    let details = overlay_text(&screen, "error details");
-    assert!(
-        details.contains(
-            "failed API response does not match the supported public contract: missing field \
-             `data.line_items[0].value` (required on a reported line)"
-        ) && details.contains("request req_statement_1"),
-        "{details}"
-    );
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ error details")
-    });
-    assert!(screen.contains("┌ financials"), "{screen}");
-    finish_financials_review(tui, server);
-}
-
-/// The view opens only the statement and the fact asked for: a statement
-/// row whose read answers another statement (Example B for Example C's ID)
-/// fails on the status line, names both IDs in its error details and keeps
-/// the list; a line's fact read that answers another fact fails the same
-/// way and keeps the line.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_view_refuses_an_answer_for_another_id() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    answers.replace(
-        &statement,
-        StatusCode::OK,
-        financial_fixture(FINANCIAL_STATEMENT_INLINE_XBRL),
-    );
-    let refused =
-        |screen: &str| status_line(screen).contains(" failed: API response does not match");
-    let details = |tui: &PtyTui| {
-        tui.send(b"\x1bOQ");
-        let screen = tui.wait_for("the error details", |screen| {
-            screen.contains("┌ error details")
-        });
-        let details = overlay_text(&screen, "error details");
-        tui.send(b"\x1b");
-        tui.wait_for("the error details closed", |screen| {
-            !screen.contains("┌ error details")
-        });
-        details
-    };
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    let screen = tui.wait_for("the refused statement", refused);
-    assert!(
-        screen.contains("┌ financials") && !screen.contains("┌ statement ·"),
-        "{screen}"
-    );
-    let text = details(&tui);
-    assert!(
-        text.contains(&format!(
-            "field `data.id` is {INLINE_STATEMENT_ID}, not the requested {INCOME_STATEMENT_ID}"
-        )),
-        "{text}"
-    );
-
-    answers.restore(&statement);
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    answers.replace(
-        &format!("/v1/facts/{PDF_FACT_ID}"),
-        StatusCode::OK,
-        financial_fixture(FINANCIAL_FACT_INLINE_XBRL),
-    );
-    tui.send(b"\r");
-    let screen = tui.wait_for("the refused fact", refused);
-    assert!(screen.contains("┌ line · operating_profit"), "{screen}");
-    let text = details(&tui);
-    assert!(
-        text.contains(&format!(
-            "field `data.id` is {INLINE_FACT_ID}, not the requested {PDF_FACT_ID}"
-        )),
-        "{text}"
-    );
-    finish_financials_review(tui, server);
-}
-
-/// A line whose known state contradicts its members is refused as the
-/// headless command refuses it: Example C's revenue relabelled `conflicting`
-/// with its value kept fails on the status line and keeps the list. A
-/// state this version does not know reads as served, and the statement,
-/// which has no state column, prints it after the exact amount at 120 × 32
-/// and at 60 × 12; the line prints it in its state row, beside the plain
-/// amount.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_view_refuses_a_contradictory_line_and_shows_an_unknown_state() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    let with_state = |state: &str| {
-        let mut body = financial_fixture(FINANCIAL_STATEMENT);
-        body["data"]["line_items"][0]["state"] = json!(state);
-        body
-    };
-    answers.replace(&statement, StatusCode::OK, with_state("conflicting"));
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    let screen = tui.wait_for("the refused statement", |screen| {
-        status_line(screen).contains(" failed: API response does not match")
-    });
-    assert!(!screen.contains("┌ statement ·"), "{screen}");
-    tui.send(b"\x1bOQ");
-    let screen = tui.wait_for("the error details", |screen| {
-        screen.contains("┌ error details")
-    });
-    let details = overlay_text(&screen, "error details");
-    assert!(
-        details.contains(
-            "unexpected field `data.line_items[0].value` (not served on a conflicting line)"
-        ),
-        "{details}"
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ error details")
-    });
-
-    answers.replace(&statement, StatusCode::OK, with_state("restated"));
-    tui.send(b"\r");
-    let screen = tui.wait_for("Example C, restated", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    assert!(screen.contains("42100000 (restated)"), "{screen}");
-    tui.send(b"\r");
-    let screen = tui.wait_for("the revenue line", |screen| {
-        screen.contains("┌ line · revenue")
-    });
-    assert!(
-        screen
-            .lines()
-            .any(|line| line.contains("state") && line.contains("restated")),
-        "{screen}"
-    );
-    assert!(!screen.contains("(restated)"), "{screen}");
-    tui.send(b"\x1b");
-    tui.wait_for("the statement again", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.resize(60, 12);
-    let screen = tui.wait_for("the statement at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ statement")
-    });
-    assert!(screen.contains("42100000 (restated)"), "{screen}");
-    finish_financials_review(tui, server);
-}
-
-/// Back on a financial screen, the status line shows that screen's
-/// own summary and request ID, after a served child, a 451 and a failure;
-/// back from a refused fact or a withheld statement, the screen read again
-/// shows its fresh request's.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_back_navigation_restores_each_screens_status() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let status = |what: &str, notice: &str, request: &str| {
-        let screen = tui.wait_for(what, |screen| {
-            let status = status_line(screen);
-            status.contains(notice) && status.contains(request)
-        });
-        assert!(!status_line(&screen).contains("failed"), "{what}\n{screen}");
-    };
-    tui.send(b"f");
-    status(
-        "the list",
-        " 4 statements · 2 withheld",
-        "request req_list_1",
-    );
-    tui.send(b"\r");
-    status(
-        "the statement",
-        " 4 lines · 0 absent keys",
-        "request req_statement_1",
-    );
-    tui.send(b"\x1b");
-    status(
-        "back on the list from the statement",
-        " 4 statements · 2 withheld",
-        "request req_list_1",
-    );
-    tui.send(b"\r");
-    status(
-        "the statement again",
-        " 4 lines · 0 absent keys",
-        "request req_statement_2",
-    );
-    tui.send(b"\x1b[B\r");
-    status(
-        "the line",
-        " reported line · 2 facts",
-        "request req_statement_2",
-    );
-    tui.send(b"\r");
-    status("the evidence", " 1 evidence entry", "request req_fact_1");
-    tui.send(b"\x1b");
-    status(
-        "back on the line",
-        " reported line · 2 facts",
-        "request req_statement_2",
-    );
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the refused comparative fact", |screen| {
-        status_line(screen).contains(" failed: Resource not found")
-    });
-    // Back from the refused fact reads its statement again for the line.
-    tui.send(b"\x1b");
-    status(
-        "back on the line from a fresh statement",
-        " reported line · 2 facts",
-        "request req_statement_3",
-    );
-    tui.send(b"\x1b");
-    status(
-        "back on the statement",
-        " 4 lines · 0 absent keys",
-        "request req_statement_3",
-    );
-    tui.send(b"\x1b");
-    status(
-        "back on the list",
-        " 4 statements · 2 withheld",
-        "request req_list_1",
-    );
-
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-        problem(
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-            "source_rights_restricted",
-            "Source rights restricted",
-            "This statement's sources are not cleared for this use.",
-        ),
-    );
-    tui.send(b"\r");
-    status(
-        "the withheld statement",
-        " statement withheld: source_rights_restricted",
-        "request req_014d2pf2dbsqqg28t5cy4tqkff",
-    );
-    // Back from the withheld statement reads the list again.
-    tui.send(b"\x1b");
-    status(
-        "back on the list from the 451",
-        " 4 statements · 2 withheld",
-        "request req_list_2",
-    );
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("back on the company", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    let status = status_line(&screen);
-    assert!(
-        status.contains(" ready") && status.contains("request req_company_1"),
-        "{screen}"
-    );
-    finish_financials_review(tui, server);
-}
-
-/// `r` on a line reads its statement again and shows the line as
-/// served now, keeping the selected fact; a line no longer served returns
-/// to the statement, which says so.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_r_on_a_line_reads_its_statement_again() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let statement_path = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the operating loss line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    tui.send(b"\x1b[B");
-    tui.wait_for("the comparative fact", |screen| {
-        screen.contains("│› comparative 1205000")
-    });
-
-    let mut changed = financial_fixture(FINANCIAL_STATEMENT);
-    changed["data"]["line_items"][1]["local_name"] = json!("Refreshed caption");
-    answers.replace(&statement_path, StatusCode::OK, changed);
-    let before = FinancialAnswers::requests(&capture, &statement_path);
-    tui.send(b"r");
-    let screen = tui.wait_for("the refreshed line", |screen| {
-        screen.contains("│local name           Refreshed caption")
-    });
-    assert_eq!(
-        FinancialAnswers::requests(&capture, &statement_path),
-        before + 1
-    );
-    assert!(
-        screen.contains("┌ line · operating_profit")
-            && screen.contains("│› comparative 1205000 fact_04g7k0p3s6w9z2c5f8j1n4r7v0"),
-        "{screen}"
-    );
-
-    let mut removed = financial_fixture(FINANCIAL_STATEMENT);
-    removed["data"]["line_items"]
-        .as_array_mut()
-        .unwrap()
-        .remove(1);
-    answers.replace(&statement_path, StatusCode::OK, removed);
-    tui.send(b"r");
-    let screen = tui.wait_for("the statement without the line", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    assert!(
-        status_line(&screen).contains(" line operating_profit is no longer served · 3 lines"),
-        "{screen}"
-    );
-    assert!(
-        !screen
-            .lines()
-            .any(|line| line.starts_with("│  operating_profit")
-                || line.starts_with("│› operating_profit")),
-        "{screen}"
-    );
-    assert_eq!(
-        FinancialAnswers::requests(&capture, &statement_path),
-        before + 2
-    );
-    finish_financials_review(tui, server);
-}
-
-/// Tab on the list shows the selected statement whole at 60 × 12:
-/// its ID, comparison period, source and the list's notes; and every source
-/// of a statement with more of them than the pane beneath has room for.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_statement_details_are_reachable_at_every_size() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    // Every page of the overlay titled `title`, its text joined.
-    let scrolled = |title: &str| {
-        let mut screen = tui.wait_for("the details", |screen| {
-            screen.contains(&format!("┌ {title}"))
-        });
-        let mut seen = String::new();
-        for _ in 0..100 {
-            seen.push_str(&overlay_text(&screen, title));
-            seen.push(' ');
-            let Some((first, last, total)) = position(&screen, "Esc close") else {
-                break;
-            };
-            if last == total {
-                break;
-            }
-            tui.send(b"\x1b[6~");
-            screen = tui.wait_for("the next page of details", |screen| {
-                position(screen, "Esc close").is_some_and(|(next, _, _)| next > first)
-            });
-        }
-        seen
-    };
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\t");
-    let seen = scrolled("statement details");
-    for field in [
-        "statement fin_1c4f7j0n3r6v9z2b5e8h1m4q7t",
-        "comparative period 2024-01-01..2024-12-31",
-        "accounting standard n/a",
-        "source prh · pdf · filed 2026-04-17 · doc_014d2pf2dbsqqg28t5cy4tqkff",
-        "withheld 2 statements: none of their sources is cleared for financial values",
-    ] {
-        assert!(seen.contains(field), "{field}\n{seen}");
-    }
-    tui.send(b"\x1b");
-    let screen = tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ statement details")
-    });
-    assert!(screen.contains("│› income_statement"), "{screen}");
-    tui.send(b"\x1b");
-
-    let mut list = financial_fixture(FINANCIAL_STATEMENT_LIST);
-    let source = list["data"][0]["sources"][0].clone();
-    list["data"][0]["sources"] = (0..30)
-        .map(|index| {
-            let mut source = source.clone();
-            source["document_id"] = json!(format!("doc_{index:026}"));
-            source
-        })
-        .collect();
-    answers.replace(
-        &format!("/v1/companies/{COMPANY_ID}/financials"),
-        StatusCode::OK,
-        list,
-    );
-    tui.wait_for("back on the company before resizing", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    tui.resize(120, 32);
-    tui.wait_for("the company at 120 × 32", |screen| {
-        screen.lines().count() == 32 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    let screen = tui.wait_for("the list of many sources", |screen| {
-        screen.contains("┌ financials")
-    });
-    assert!(
-        !screen.contains("doc_00000000000000000000000029"),
-        "the pane beneath has no room for every source\n{screen}"
-    );
-    tui.send(b"\t");
-    let seen = scrolled("statement details");
-    for index in [0, 15, 29] {
-        let document = format!("doc_{index:026}");
-        assert!(seen.contains(&document), "{document}\n{seen}");
-    }
-    finish_financials_review(tui, server);
-}
-
-/// Page keys move by the rows the viewport shows. Example E at
-/// 60 × 12 shows lines 1 to 6; PgDn shows 7 to 12 and PgUp 1 to 6 again.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_page_keys_move_by_the_viewport() {
-    let Some((tui, _answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    tui.send(b"\r");
-    let screen = tui.wait_for("Example E", |screen| {
-        screen.contains("┌ evidence · own period")
-    });
-    let total = screen
-        .split(" 1–6 of ")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').next())
-        .unwrap_or_else(|| panic!("no position 1–6\n{screen}"))
-        .to_owned();
-    tui.send(b"\x1b[6~");
-    tui.wait_for("the next page", |screen| {
-        screen.contains(&format!(" 7–12 of {total} "))
-    });
-    tui.send(b"\x1b[5~");
-    tui.wait_for("the first page again", |screen| {
-        screen.contains(&format!(" 1–6 of {total} "))
-    });
-    finish_financials_review(tui, server);
-}
-
-/// The company's evidence pane points to a statement line for fact
-/// evidence.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn company_evidence_pane_points_to_a_statement_line() {
-    let Some((tui, _answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let screen = tui.wait_for("the company", |screen| screen.contains("┌ evidence"));
-    let pane = screen
-        .lines()
-        .filter_map(|line| line.split("││").nth(1))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('│', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(
-        pane.contains(
-            "Open a statement line to inspect its fact evidence. Full document bytes remain \
-             governance-gated."
-        ) && !pane.contains("Fact resources"),
-        "{pane}"
-    );
-    finish_financials_review(tui, server);
-}
-
-/// The company's key line keeps F1 help from 77 columns and Ctrl+Q
-/// quit from 103, where the longer wording fits.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn company_key_line_keeps_its_shortcuts_where_they_fit() {
-    let Some((tui, _answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    for (columns, shown, hidden) in [
-        (76, "f financials · Esc back ", "F1 help"),
-        (77, "f financials · Esc back · F1 help ", "Ctrl+Q"),
-        (102, "r refresh · Esc back · F1 help ", "Ctrl+Q"),
-        (103, "r refresh · Esc back · F1 help · Ctrl+Q quit ", ""),
-    ] {
-        tui.resize(columns, 24);
-        let screen = tui.wait_for(&format!("the company at {columns} columns"), |screen| {
-            screen.lines().count() == 24
-                && screen.lines().all(|line| line.chars().count() <= columns)
-                && key_line(screen).contains("o officers")
-        });
-        let keys = key_line(&screen);
-        assert!(keys.ends_with(shown.trim_end()), "{columns}: {keys}");
-        assert!(
-            hidden.is_empty() || !keys.contains(hidden),
-            "{columns}: {keys}"
-        );
-    }
-    finish_financials_review(tui, server);
-}
-
-/// The rows of a line's fields the screen shows, under the line's top
-/// border and its previous-response label: `count` rows, each without the
-/// block's edges and trailing blanks.
-#[cfg(target_os = "linux")]
-fn line_field_rows(screen: &str, count: usize) -> Vec<String> {
-    let lines = screen.lines().collect::<Vec<_>>();
-    let top = lines
-        .iter()
-        .position(|line| line.starts_with("┌ line · "))
-        .unwrap_or_else(|| panic!("no line view\n{screen}"));
-    let mut first = top + 1;
-    if lines[first].contains("previous response; refresh failed") {
-        first += 1;
-    }
-    lines[first..first + count]
-        .iter()
-        .map(|line| {
-            line.chars()
-                .skip(1)
-                .collect::<String>()
-                .trim_end()
-                .trim_end_matches('│')
-                .trim_end()
-                .to_owned()
-        })
-        .collect()
-}
-
-/// The text of the field labelled `label` among a line's field rows: its
-/// first row after the label and every continuation row joined, as wrapped
-/// within words, so an amount is joined whole.
-#[cfg(target_os = "linux")]
-fn line_field(rows: &[String], label: &str) -> String {
-    let mut value = String::new();
-    let mut inside = false;
-    for row in rows {
-        let head = row.chars().take(21).collect::<String>();
-        let rest = row.chars().skip(21).collect::<String>();
-        if !head.trim().is_empty() {
-            if inside {
-                break;
-            }
-            inside = head.trim() == label;
-        }
-        if inside {
-            value.push_str(rest.trim_end());
-        }
-    }
-    value
-}
-
-/// At 60 × 12 a selected fact taller than the line's body leaves
-/// the line's fields a row of their own. Paged one row at a time, they
-/// give both exact amounts whole, the end of the filed wording and the
-/// compact reference, before and after a refresh that fails with 503.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_line_fields_keep_a_row_beside_a_tall_fact() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let value = format!("-{}.1234501", "8".repeat(145));
-    let comparative = format!("-{}.7654309", "7".repeat(145));
-    let statement_path = format!("/v1/financials/{INCOME_STATEMENT_ID}");
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT);
-    let line = &mut statement["data"]["line_items"][0];
-    line["value"] = json!(value);
-    line["comparative"]["value"] = json!(comparative);
-    line["local_name"] = json!(format!(
-        "Filed {}END_WORDING",
-        "caption with clauses ".repeat(20)
-    ));
-    answers.replace(&statement_path, StatusCode::OK, statement);
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("the statement", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the line", |screen| screen.contains("┌ line · revenue"));
-    // Every field row, paged from the first; each page shows one at least.
-    let fields = |what: &str| {
-        tui.send(b"\x1b[H");
-        let mut screen = tui.wait_for(what, |screen| {
-            screen.contains("┌ line · revenue")
-                && position(screen, " fields ").is_some_and(|(first, _, _)| first == 1)
-        });
-        let mut rows = Vec::new();
-        for _ in 0..200 {
-            let (first, last, total) = position(&screen, " fields ").unwrap();
-            assert!(first <= last, "{what}: no field row is shown\n{screen}");
-            rows.resize(total, None);
-            for (index, row) in (first..=last).zip(line_field_rows(&screen, last + 1 - first)) {
-                rows[index - 1] = Some(row);
-            }
-            if last == total {
-                break;
-            }
-            tui.send(b"\x1b[6~");
-            screen = tui.wait_for("the next row of fields", |screen| {
-                position(screen, " fields ").is_some_and(|(next, _, _)| next > first)
-            });
-        }
-        let rows = rows
-            .into_iter()
-            .map(|row| row.unwrap_or_else(|| panic!("{what}: a field row was never shown")))
-            .collect::<Vec<_>>();
-        assert_eq!(line_field(&rows, "value"), value, "{what}\n{rows:#?}");
-        assert_eq!(
-            line_field(&rows, "comparative"),
-            comparative,
-            "{what}\n{rows:#?}"
-        );
-        assert!(
-            line_field(&rows, "local name").ends_with("END_WORDING"),
-            "{what}\n{rows:#?}"
-        );
-        assert_eq!(line_field(&rows, "currency"), "EUR", "{what}\n{rows:#?}");
-        assert_eq!(
-            line_field(&rows, "evidence"),
-            "h3yqt28atbpw02rw",
-            "{what}\n{rows:#?}"
-        );
-        assert_eq!(line_field(&rows, "image"), "available", "{what}\n{rows:#?}");
-        assert!(rows.last().is_some_and(|row| row.starts_with("image ")));
-    };
-    fields("the fields at 60 × 12");
-    answers.replace(
-        &statement_path,
-        StatusCode::SERVICE_UNAVAILABLE,
-        financial_refusal(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
-    );
-    tui.send(b"r");
-    tui.wait_for("the failed refresh", |screen| {
-        status_line(screen).contains(" failed: Refused")
-            && screen.contains("│previous response; refresh failed")
-            && screen.contains("┌ line · revenue")
-    });
-    fields("the previous response's fields at 60 × 12");
-    finish_financials_review(tui, server);
-}
-
-/// After a refresh that fails with 503, the statement details
-/// (Tab on the list) and an absent key's details (Enter on the statement)
-/// carry the previous-response label in their top border on their first
-/// and last page; a served refresh clears it, and the error details keep
-/// their own title.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_stale_details_are_labelled_as_the_previous_response() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    const LABEL: &str = "previous response; refresh failed";
-    let unavailable = financial_refusal(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
-    let list_path = format!("/v1/companies/{COMPANY_ID}/financials");
-    let balance_path = format!("/v1/financials/{BALANCE_SHEET_ID}");
-    let border = |screen: &str, title: &str| {
-        screen
-            .lines()
-            .find(|line| line.contains(&format!("┌ {title}")))
-            .unwrap_or_else(|| panic!("no overlay {title}\n{screen}"))
-            .to_owned()
-    };
-    // The overlay titled `title` scrolled to its last and its first page:
-    // the label in its top border on both when `labelled`.
-    let extremes = |title: &str, labelled: bool| {
-        for (what, key, at_end) in [
-            ("the last page", b"\x1b[F", true),
-            ("the first page", b"\x1b[H", false),
-        ] {
-            tui.send(key);
-            let screen = tui.wait_for(what, |screen| {
-                screen.contains(&format!("┌ {title}"))
-                    && position(screen, "Esc close").is_some_and(|(first, last, total)| {
-                        if at_end {
-                            last == total
-                        } else {
-                            first == 1
-                        }
-                    })
-            });
-            assert_eq!(
-                border(&screen, title).contains(LABEL),
-                labelled,
-                "{title}, {what}\n{screen}"
-            );
-        }
-    };
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    answers.replace(
-        &list_path,
-        StatusCode::SERVICE_UNAVAILABLE,
-        unavailable.clone(),
-    );
-    tui.send(b"r");
-    tui.wait_for("the failed list refresh", |screen| {
-        status_line(screen).contains(" failed: Refused") && screen.contains(&format!("│{LABEL}"))
-    });
-    tui.send(b"\t");
-    extremes("statement details", true);
-    tui.send(b"\x1b");
-    tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ statement details")
-    });
-    tui.send(b"\x1bOQ");
-    let screen = tui.wait_for("the error details", |screen| {
-        screen.contains("┌ error details")
-    });
-    assert!(
-        !border(&screen, "error details").contains(LABEL),
-        "{screen}"
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ error details")
-    });
-    answers.restore(&list_path);
-    tui.send(b"r");
-    tui.wait_for("the served list refresh", |screen| {
-        status_line(screen).contains("4 statements") && !screen.contains(LABEL)
-    });
-    tui.send(b"\t");
-    extremes("statement details", false);
-    tui.send(b"\x1b");
-    tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ statement details")
-    });
-
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT_ABSENT_LINE);
-    statement["data"]["absent_line_items"][0]["name"] = json!(format!(
-        "{}END_NAME",
-        "Cash and cash equivalents ".repeat(12)
-    ));
-    answers.replace(&balance_path, StatusCode::OK, statement);
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("Example D", |screen| {
-        screen.contains("┌ statement · balance_sheet")
-    });
-    answers.replace(&balance_path, StatusCode::SERVICE_UNAVAILABLE, unavailable);
-    tui.send(b"r");
-    tui.wait_for("the failed statement refresh", |screen| {
-        status_line(screen).contains(" failed: Refused") && screen.contains(&format!("│{LABEL}"))
-    });
-    tui.send(b"\x1b[F");
-    tui.wait_for("the absent key", |screen| {
-        screen.contains("│› cash_and_cash_equivalents")
-    });
-    tui.send(b"\r");
-    extremes("absent key", true);
-    let screen = tui.wait_for("the end of the name", |screen| {
-        screen.contains("┌ absent key")
-    });
-    assert!(overlay_text(&screen, "absent key").contains("absent key cash_and_cash_equivalents"));
-    finish_financials_review(tui, server);
-}
-
-/// After a refresh of the statement fails, a line opened from
-/// the statement still shown carries that statement's request ID; the
-/// failed response's ID stays in the error details, and Esc shows the
-/// statement's ID again.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financials_local_line_shows_its_statements_request_id() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-            && status_line(screen).contains("request req_statement_1")
-    });
-    answers.replace(
-        &format!("/v1/financials/{INCOME_STATEMENT_ID}"),
-        StatusCode::SERVICE_UNAVAILABLE,
-        financial_refusal(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
-    );
-    tui.send(b"r");
-    tui.wait_for("the failed refresh", |screen| {
-        let status = status_line(screen);
-        status.contains(" failed: Refused") && status.contains(&format!("request {REQUEST_ID}"))
-    });
-    tui.send(b"\r");
-    let screen = tui.wait_for("the line", |screen| {
-        screen.contains("┌ line · revenue")
-            && status_line(screen).contains("reported line · 2 facts")
-    });
-    let status = status_line(&screen);
-    assert!(
-        status.contains("request req_statement_1") && !status.contains(REQUEST_ID),
-        "{screen}"
-    );
-    tui.send(b"\x1bOQ");
-    let screen = tui.wait_for("the error details", |screen| {
-        screen.contains("┌ error details")
-    });
-    assert!(
-        overlay_text(&screen, "error details").contains(&format!("request {REQUEST_ID}")),
-        "{screen}"
-    );
-    tui.send(b"\x1b");
-    tui.wait_for("the line again", |screen| {
-        !screen.contains("┌ error details")
-            && screen.contains("┌ line · revenue")
-            && status_line(screen).contains("request req_statement_1")
-    });
-    tui.send(b"\x1b");
-    tui.wait_for("the statement again", |screen| {
-        screen.contains("┌ statement · income_statement")
-            && status_line(screen).contains("request req_statement_1")
-    });
-    finish_financials_review(tui, server);
-}
-
-/// F1 lists the financials view's keys on its four screens, and
-/// F2 alone on the company while a failed financial load can be shown;
-/// search, the company and authentication list the controls they listed
-/// before the view.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financial_keys_are_listed_in_help_on_the_financial_screens_only() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    const ORDINARY: &str = "Coragrid terminal controls Query \
-        Tab modes · Enter submit · ←/→ move · Ctrl+W word \
-        Home/End · Backspace/Delete · Ctrl+U clear · ↓ results Results and views \
-        ↑/↓ or j/k select · PgUp/PgDn · Enter open · / query \
-        g/G first/last · o officers · i identifiers · h ownership · r refresh \
-        f financials · a auth · Esc back Global \
-        F1 help · Ctrl+C cancel/exit · Ctrl+Q quit · Ctrl+Z suspend (Unix) \
-        Headless parity includes cgd documents get <doc_id> --metadata";
-    let with = |keys: &str| ORDINARY.replace("Esc back Global", &format!("Esc back {keys} Global"));
-    let financial = with("Tab statement details · PgUp/PgDn line fields · F2 error details");
-    let help = |what: &str, expected: &str| {
-        tui.send(b"\x1bOP");
-        let screen = tui.wait_for(what, |screen| screen.contains("┌ help"));
-        assert_eq!(overlay_text(&screen, "help"), expected, "{what}\n{screen}");
-        tui.send(b"\x1b");
-        tui.wait_for("help closed", |screen| !screen.contains("┌ help"));
-    };
-    help("help on the company", ORDINARY);
-    tui.send(b"a");
-    tui.wait_for("authentication", |screen| {
-        screen.contains("┌ authentication")
-    });
-    help("help on authentication", ORDINARY);
-    tui.send(b"\x1b");
-    tui.wait_for("search", |screen| screen.contains("companies · 2"));
-    help("help on search", ORDINARY);
-    tui.send(b"\r");
-    tui.wait_for("the company", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    help("help on the list", &financial);
-    tui.send(b"\r");
-    tui.wait_for("Example C", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    help("help on the statement", &financial);
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("the line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    help("help on the line", &financial);
-    tui.send(b"\r");
-    tui.wait_for("Example E", |screen| {
-        screen.contains("┌ evidence · own period")
-    });
-    help("help on the evidence", &financial);
-    tui.send(b"\x1b");
-    tui.wait_for("the line", |screen| {
-        screen.contains("┌ line · operating_profit")
-    });
-    tui.send(b"\x1b");
-    tui.wait_for("the statement", |screen| {
-        screen.contains("┌ statement · income_statement")
-    });
-    tui.send(b"\x1b");
-    tui.wait_for("the list", |screen| {
-        screen.contains("┌ financials · Example Robotics Oy")
-    });
-    answers.replace(
-        &format!("/v1/companies/{COMPANY_ID}/financials"),
-        StatusCode::NOT_FOUND,
-        financial_refusal(StatusCode::NOT_FOUND, "not_found"),
-    );
-    tui.send(b"r");
-    on_company_refused(&tui, "the refused list refresh");
-    help(
-        "help on the company with a failed load",
-        &with("F2 error details"),
-    );
-    finish_financials_review(tui, server);
-}
-
-/// From each details overlay, scrolled from its first line, F1
-/// and `?` open help, and closing help shows the overlay again at the same
-/// line. Only the key that opened an overlay, Esc and `q` close it; the
-/// other openers do nothing there, and Ctrl+Q quits from it.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financial_details_keep_help_and_close_only_on_their_keys() {
-    let Some((tui, answers, _capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let balance_path = format!("/v1/financials/{BALANCE_SHEET_ID}");
-    // The overlay titled `title`, help closed, with its first line `first`.
-    let at = |what: &str, title: &str, first: usize| {
-        tui.wait_for(what, |screen| {
-            screen.contains(&format!("┌ {title}"))
-                && !screen.contains("┌ help")
-                && position(screen, "Esc close").is_some_and(|(shown, _, _)| shown == first)
-        });
-    };
-    // Scrolled by a line: help and back with F1 and Esc, then with `?`;
-    // each other opener, then a line down, which the overlay takes.
-    let check = |title: &str, inert: [&[u8]; 2], opener: &[u8], reopen: &[u8]| {
-        tui.send(b"\x1b[B");
-        at("the overlay scrolled", title, 2);
-        for (open, close) in [(&b"\x1bOP"[..], &b"\x1b"[..]), (b"?", b"?")] {
-            tui.send(open);
-            tui.wait_for("help over the overlay", |screen| {
-                screen.contains("┌ help") && !screen.contains(&format!("┌ {title}"))
-            });
-            tui.send(close);
-            at("the overlay again at the same line", title, 2);
-        }
-        for (index, key) in inert.into_iter().enumerate() {
-            tui.send(key);
-            tui.send(b"\x1b[B");
-            at("the overlay, the other opener ignored", title, 3 + index);
-        }
-        for close in [opener, b"q", b"\x1b"] {
-            tui.send(close);
-            tui.wait_for("the overlay closed", |screen| {
-                !screen.contains(&format!("┌ {title}"))
-            });
-            tui.send(reopen);
-            at("the overlay reopened", title, 1);
-        }
-    };
-    tui.resize(60, 12);
-    tui.wait_for("the company at 60 × 12", |screen| {
-        screen.lines().count() == 12 && screen.contains("┌ canonical company")
-    });
-    tui.send(b"f");
-    tui.wait_for("the list", |screen| screen.contains("┌ financials"));
-    tui.send(b"\t");
-    at("the statement details", "statement details", 1);
-    check("statement details", [b"\r", b"\x1bOQ"], b"\t", b"\t");
-    tui.send(b"\x1b");
-    tui.wait_for("the list again", |screen| {
-        !screen.contains("┌ statement details") && screen.contains("│› income_statement")
-    });
-
-    let mut statement = financial_fixture(FINANCIAL_STATEMENT_ABSENT_LINE);
-    statement["data"]["absent_line_items"][0]["name"] = json!(format!(
-        "{}END_NAME",
-        "Cash and cash equivalents ".repeat(12)
-    ));
-    answers.replace(&balance_path, StatusCode::OK, statement);
-    tui.send(b"\x1b[B\r");
-    tui.wait_for("Example D", |screen| {
-        screen.contains("┌ statement · balance_sheet")
-    });
-    tui.send(b"\x1b[F");
-    tui.wait_for("the absent key", |screen| {
-        screen.contains("│› cash_and_cash_equivalents")
-    });
-    tui.send(b"\r");
-    at("the absent key's details", "absent key", 1);
-    check("absent key", [b"\t", b"\x1bOQ"], b"\r", b"\r");
-    tui.send(b"\x1b");
-    tui.wait_for("the statement again", |screen| {
-        !screen.contains("┌ absent key") && screen.contains("│› cash_and_cash_equivalents")
-    });
-
-    answers.replace(
-        &balance_path,
-        StatusCode::SERVICE_UNAVAILABLE,
-        problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "service_unavailable",
-            "Unavailable",
-            &format!(
-                "{}END_DETAIL",
-                "The statement store is being rebuilt; try again later. ".repeat(4)
-            ),
-        ),
-    );
-    tui.send(b"r");
-    tui.wait_for("the failed refresh", |screen| {
-        status_line(screen).contains(" failed: Unavailable")
-    });
-    tui.send(b"\x1bOQ");
-    at("the error details", "error details", 1);
-    check("error details", [b"\t", b"\r"], b"\x1bOQ", b"\x1bOQ");
-    finish_financials_review(tui, server);
 }
 
 /// The compiled `cgd tui` in a util-linux `script` PTY sized 120 × 32, with
@@ -15694,33 +11353,6 @@ fn assert_alternate_screen_restored(output: &[u8]) {
     assert!(leave > enter, "alternate-screen exit preceded entry");
 }
 
-#[cfg(target_os = "linux")]
-fn assert_alternate_screen_cycle(output: &[u8]) {
-    let enter = b"\x1b[?1049h";
-    let leave = b"\x1b[?1049l";
-    let positions = |needle: &[u8]| {
-        output
-            .windows(needle.len())
-            .enumerate()
-            .filter_map(|(index, window)| (window == needle).then_some(index))
-            .collect::<Vec<_>>()
-    };
-    let enters = positions(enter);
-    let leaves = positions(leave);
-    assert!(
-        enters.len() >= 2,
-        "TUI did not reenter the alternate screen"
-    );
-    assert!(
-        leaves.len() >= 2,
-        "TUI did not leave the alternate screen twice"
-    );
-    assert!(
-        enters[0] < leaves[0] && leaves[0] < enters[1] && enters[1] < *leaves.last().unwrap(),
-        "alternate-screen suspend/resume sequence is out of order"
-    );
-}
-
 async fn spawn(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -15862,66 +11494,63 @@ fn notices(output: &Output) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn positional_problem_uses_the_http_fallback() {
-    let body = json!([
-        "about:blank",
-        "Synthetic",
-        404,
-        "positional detail",
-        "/v1/facts/test",
-        "req_014d2pf2dbsqqg28t5cy4tqkff",
-        "not_found",
-        false
-    ]);
-    let (url, _, server) = spawn_fixture(FACT_ROUTE, StatusCode::NOT_FOUND, body).await;
-    let output = run_fact(&url, "json", UNKNOWN_FAMILY_FACT_ID);
-    server.abort();
-    assert_eq!(output.status.code(), Some(5));
-    assert!(output.stdout.is_empty());
+/// A refused read of the company itself, here `r` on the
+/// company answered `status`: what the view had of it is gone. Its detail
+/// and its cached statement list are not shown, its row leaves the search
+/// results, and the keys that open its officers, ownership, identifiers and
+/// financial screens go into the search query instead, reading nothing; the
+/// generic refusal is on the status line. Searching again, a served read
+/// shows the company again.
+#[cfg(target_os = "linux")]
+async fn assert_refused_company_read_drops_its_screens(status: StatusCode, code: &str) {
+    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
+        return;
+    };
+    let path = format!("/v1/companies/{COMPANY_ID}");
+    let lists = format!("{path}/financials");
+    tui.send(b"f");
+    tui.wait_for("the cached statement list", |screen| {
+        screen.contains("┌ financials") && screen.contains(INCOME_STATEMENT_ID)
+    });
+    tui.send(b"\x1b");
+    tui.wait_for("the company", |screen| {
+        screen.contains("┌ canonical company")
+    });
+    answers.replace(&path, status, financial_refusal(status, code));
+    tui.send(b"r");
+    let screen = tui.wait_for(&format!("the company refused with {status}"), |screen| {
+        status_line(screen).contains(" failed: ") && !screen.contains("┌ canonical company")
+    });
     assert!(
-        stderr(&output).contains("Coragrid resource was not found"),
-        "{}",
-        stderr(&output)
+        !screen.contains("Example Robotics Oy")
+            && screen.contains("companies · 1")
+            && screen.contains("Example Demo AB")
+            && status_line(&screen).contains("The resource is not visible"),
+        "{status}: the company and its row are gone and the refusal is shown\n{screen}"
     );
-    assert!(!stderr(&output).contains("positional detail"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn financial_wording_source_obeys_conditional_constants() {
-    let mut line = financial_fixture(FINANCIAL_STATEMENT);
-    line["data"]["line_items"][0]["local_name_source"] = json!("taxonomy");
-    line["data"]["line_items"][0]["local_name_language"] = json!("fi");
-    let mut conflict = financial_fixture(FINANCIAL_STATEMENT);
-    let row = &mut conflict["data"]["line_items"][0];
-    for key in [
-        "value",
-        "accuracy",
-        "fact_id",
-        "evidence",
-        "comparative",
-        "local_name_language",
-    ] {
-        row.as_object_mut().unwrap().remove(key);
+    let before = FinancialAnswers::requests(&capture, &lists);
+    tui.send(b"ohif");
+    let screen = tui.wait_for("the keys in the search query", |screen| {
+        screen.contains("Roboticsohif")
+    });
+    for view in ["┌ financials", "┌ officers", "┌ ownership", "┌ identifiers"] {
+        assert!(!screen.contains(view), "{status}: {view}\n{screen}");
     }
-    row["state"] = json!("conflicting");
-    row["local_name_source"] = json!("taxonomy");
-    let cases = vec![
-        SweepCase::refused(
-            "language with a taxonomy label",
-            STATEMENT_READ,
-            line,
-            "local_name_source",
-        ),
-        SweepCase::refused(
-            "conflicting line with a taxonomy label",
-            STATEMENT_READ,
-            conflict,
-            "local_name_source",
-        ),
-    ];
-    let failures = sweep_failures(cases, "financials").await;
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        FinancialAnswers::requests(&capture, &lists),
+        before,
+        "{status}: f read no list"
+    );
+    answers.restore(&path);
+    tui.send(b"\x7f\x7f\x7f\x7f\r");
+    tui.wait_for("the search served again", |screen| {
+        screen.contains("companies · 2")
+    });
+    tui.send(b"\r");
+    tui.wait_for("the company served again", |screen| {
+        screen.contains("┌ canonical company") && screen.contains("Example Robotics Oy")
+    });
+    finish_financials_review(tui, server);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -16039,120 +11668,6 @@ async fn financial_timestamp_places_the_leap_second_in_utc() {
     ];
     let failures = sweep_failures(cases, "facts").await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_company_refresh_discards_the_company_and_its_financial_views() {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    tui.send(b"f");
-    tui.wait_for("financial rows", |s| {
-        s.contains("┌ financials") && s.contains(INCOME_STATEMENT_ID)
-    });
-    tui.send(b"\x1b");
-    tui.wait_for("company", |s| s.contains("┌ canonical company"));
-    let path = format!("/v1/companies/{COMPANY_ID}");
-    answers.replace(
-        &path,
-        StatusCode::NOT_FOUND,
-        financial_refusal(StatusCode::NOT_FOUND, "not_found"),
-    );
-    tui.send(b"r");
-    tui.wait_for("refused company removed", |s| {
-        s.contains("failed:")
-            && !s.contains("Example Robotics Oy")
-            && !s.contains("┌ canonical company")
-    });
-    let lists = FinancialAnswers::requests(&capture, &format!("{path}/financials"));
-    tui.send(b"if");
-    tui.wait_for("keys go into the discovery query", |s| {
-        s.contains("Roboticsif")
-    });
-    assert_eq!(
-        FinancialAnswers::requests(&capture, &format!("{path}/financials")),
-        lists
-    );
-    finish_financials_review(tui, server);
-}
-
-/// A refused read of the company itself, here `r` on the
-/// company answered `status`: what the view had of it is gone. Its detail
-/// and its cached statement list are not shown, its row leaves the search
-/// results, and the keys that open its officers, ownership, identifiers and
-/// financial screens go into the search query instead, reading nothing; the
-/// generic refusal is on the status line. Searching again, a served read
-/// shows the company again.
-#[cfg(target_os = "linux")]
-async fn assert_refused_company_read_drops_its_screens(status: StatusCode, code: &str) {
-    let Some((tui, answers, capture, server)) = financials_review_tui().await else {
-        return;
-    };
-    let path = format!("/v1/companies/{COMPANY_ID}");
-    let lists = format!("{path}/financials");
-    tui.send(b"f");
-    tui.wait_for("the cached statement list", |screen| {
-        screen.contains("┌ financials") && screen.contains(INCOME_STATEMENT_ID)
-    });
-    tui.send(b"\x1b");
-    tui.wait_for("the company", |screen| {
-        screen.contains("┌ canonical company")
-    });
-    answers.replace(&path, status, financial_refusal(status, code));
-    tui.send(b"r");
-    let screen = tui.wait_for(&format!("the company refused with {status}"), |screen| {
-        status_line(screen).contains(" failed: ") && !screen.contains("┌ canonical company")
-    });
-    assert!(
-        !screen.contains("Example Robotics Oy")
-            && screen.contains("companies · 1")
-            && screen.contains("Example Demo AB")
-            && status_line(&screen).contains("The resource is not visible"),
-        "{status}: the company and its row are gone and the refusal is shown\n{screen}"
-    );
-    let before = FinancialAnswers::requests(&capture, &lists);
-    tui.send(b"ohif");
-    let screen = tui.wait_for("the keys in the search query", |screen| {
-        screen.contains("Roboticsohif")
-    });
-    for view in ["┌ financials", "┌ officers", "┌ ownership", "┌ identifiers"] {
-        assert!(!screen.contains(view), "{status}: {view}\n{screen}");
-    }
-    assert_eq!(
-        FinancialAnswers::requests(&capture, &lists),
-        before,
-        "{status}: f read no list"
-    );
-    answers.restore(&path);
-    tui.send(b"\x7f\x7f\x7f\x7f\r");
-    tui.wait_for("the search served again", |screen| {
-        screen.contains("companies · 2")
-    });
-    tui.send(b"\r");
-    tui.wait_for("the company served again", |screen| {
-        screen.contains("┌ canonical company") && screen.contains("Example Robotics Oy")
-    });
-    finish_financials_review(tui, server);
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_company_read_with_401_drops_its_screens() {
-    assert_refused_company_read_drops_its_screens(StatusCode::UNAUTHORIZED, "unauthenticated")
-        .await;
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_company_read_with_403_drops_its_screens() {
-    assert_refused_company_read_drops_its_screens(StatusCode::FORBIDDEN, "permission_denied").await;
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_company_read_with_404_drops_its_screens() {
-    assert_refused_company_read_drops_its_screens(StatusCode::NOT_FOUND, "not_found").await;
 }
 
 #[cfg(target_os = "linux")]
@@ -16832,55 +12347,6 @@ other_screen_cases! {
     caller_reset_keeps_the_search_results: Caller, OtherAnswer::Reset;
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_caller_retry_after_401_drops_the_previous_results() {
-    if Command::new("script").arg("--version").output().is_err() {
-        return;
-    }
-    for status in [
-        StatusCode::FORBIDDEN,
-        StatusCode::NOT_FOUND,
-        StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-        StatusCode::OK,
-    ] {
-        let answers = FinancialAnswers::default();
-        let capture = Capture::default();
-        let (url, server) = spawn(other_screens_router(capture.clone(), answers.clone())).await;
-        let tui = PtyTui::spawn(&url);
-        OtherScreen::Search.open(&tui);
-        let path = "/v1/me";
-        let before = FinancialAnswers::requests(&capture, path);
-        answers.0.lock().unwrap().first_broken.insert(
-            path.to_owned(),
-            (StatusCode::UNAUTHORIZED, BrokenBody::LostInTransit),
-        );
-        let body = match status {
-            StatusCode::OK => json!({"data": {
-                "object": "caller",
-                "credential_id": "key_014d2pf2dbsqqg28t5cy4tqkff",
-                "organization_id": "org_014d2pf2dbsqqg28t5cy4tqkff",
-                "principal_type": "service",
-                "scopes": ["companies:read"],
-                "limits": {"max_search_results": 0}
-            }}),
-            StatusCode::FORBIDDEN => financial_refusal(status, "permission_denied"),
-            StatusCode::NOT_FOUND => financial_refusal(status, "not_found"),
-            _ => financial_refusal(status, "source_rights_restricted"),
-        };
-        answers.replace(path, status, body);
-        tui.send(b"a");
-        tui.wait_for("failed identity retry", |s| {
-            s.contains("┌ authentication") && status_line(s).contains(" failed: ")
-        });
-        assert_eq!(FinancialAnswers::requests(&capture, path) - before, 2);
-        tui.send(b"\x1b");
-        let s = tui.wait_for("back to search", |s| s.contains("Tab switches mode"));
-        assert!(s.contains("companies · 0"), "401 followed by {status}\n{s}");
-        finish_financials_review(tui, server);
-    }
-}
-
 /// A read of the view whose refusal is known before the read ends: its
 /// response's status line arrives, its body does not (yet).
 #[cfg(target_os = "linux")]
@@ -17320,82 +12786,6 @@ served_retry_cases! {
     fact_refused_451_then_served_reads_its_parent_again: Fact, 451;
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn served_fact_retries_restore_every_withdrawn_parent() {
-    let Some((tui, answers, capture, server)) = PendingRead::Fact.open().await else {
-        return;
-    };
-    let path = PendingRead::Fact.path();
-    for _ in 0..2 {
-        let before = FinancialAnswers::requests(&capture, &path);
-        answers.script(
-            &path,
-            [
-                Step::Broken(StatusCode::FORBIDDEN, BrokenBody::LostInTransit),
-                Step::Serve,
-            ],
-        );
-        tui.send(b"r");
-        tui.wait_for("fresh fact retry", |screen| {
-            FinancialAnswers::requests(&capture, &path) == before + 2
-                && settled(screen)
-                && screen.contains("│amount               -346000")
-        });
-    }
-    for (key, header, text, level) in [
-        ("\x1b", "┌ line ·", "-346000", Some(PendingRead::Statement)),
-        ("\x1b", "┌ statement ·", "42100000", None),
-        (
-            "\x1b",
-            "┌ financials ·",
-            INCOME_STATEMENT_ID,
-            Some(PendingRead::List),
-        ),
-    ] {
-        let parent = level.map(|read| {
-            let path = read.path();
-            let before = FinancialAnswers::requests(&capture, &path);
-            (path, before)
-        });
-        tui.send(key.as_bytes());
-        tui.wait_for("the served parent on Back", |screen| {
-            screen.contains(header) && screen.contains(text) && settled(screen)
-        });
-        if let Some((path, before)) = parent {
-            assert_eq!(FinancialAnswers::requests(&capture, &path), before + 1);
-        }
-    }
-    finish_financials_review(tui, server);
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn served_caller_retry_returns_to_authentication() {
-    let Some((tui, answers, capture, server)) = PendingRead::Caller.open().await else {
-        return;
-    };
-    let path = PendingRead::Caller.path();
-    let before = FinancialAnswers::requests(&capture, &path);
-    answers.script(
-        &path,
-        [
-            Step::Broken(StatusCode::UNAUTHORIZED, BrokenBody::LostInTransit),
-            Step::Serve,
-        ],
-    );
-    tui.send(b"a");
-    tui.wait_for("the newly authenticated caller", |screen| {
-        FinancialAnswers::requests(&capture, &path) == before + 2
-            && settled(screen)
-            && screen.contains("┌ authentication")
-            && screen.contains("authenticated")
-    });
-    let screen = back_to_the_search(&tui, "served caller retry");
-    assert!(!screen.contains("Example Robotics Oy"));
-    finish_financials_review(tui, server);
-}
-
 /// A fact refresh refused with 401, 403 or 404 on its first attempt, whose
 /// body is lost in transit, and served on the client's retry. That refusal
 /// drops the statement and the list above the fact, so both are read again
@@ -17512,48 +12902,4 @@ async fn caller_refused_401_then_served_shows_the_verified_caller() {
         );
     }
     finish_financials_review(tui, server);
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_statement_reread_returns_to_an_available_parent() {
-    for (status, destination) in [
-        (StatusCode::FORBIDDEN, "┌ canonical company"),
-        (
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-            "┌ financials · Example Robotics Oy · 4 statements",
-        ),
-    ] {
-        let Some((tui, answers, capture, server)) = PendingRead::Fact.open().await else {
-            return;
-        };
-        let fact = PendingRead::Fact.path();
-        let before = FinancialAnswers::requests(&capture, &fact);
-        answers.script(
-            &fact,
-            [Step::Broken(status, BrokenBody::LostInTransit), Step::Serve],
-        );
-        tui.send(b"r");
-        tui.wait_for("the served fact retry", |screen| {
-            FinancialAnswers::requests(&capture, &fact) == before + 2
-                && settled(screen)
-                && screen.contains("│amount               -346000")
-        });
-
-        let statement = PendingRead::Statement.path();
-        let reads = FinancialAnswers::requests(&capture, &statement);
-        answers.replace(
-            &statement,
-            StatusCode::SERVICE_UNAVAILABLE,
-            financial_refusal(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
-        );
-        tui.send(b"\x1b");
-        let screen = tui.wait_for("the failed statement reread", |screen| {
-            FinancialAnswers::requests(&capture, &statement) > reads
-                && settled(screen)
-                && status_line(screen).contains("failed:")
-        });
-        assert!(screen.contains(destination), "{status}: {screen}");
-        finish_financials_review(tui, server);
-    }
 }

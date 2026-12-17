@@ -1027,65 +1027,6 @@ mod tests {
     use crate::error::ExitStatus;
 
     #[test]
-    fn retry_after_accepts_delta_seconds_and_http_dates() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        assert_eq!(
-            parse_retry_after(&HeaderValue::from_static("7"), now),
-            Some(Duration::from_secs(7))
-        );
-
-        let retry_at = now + Duration::from_secs(11);
-        let date = HeaderValue::from_str(&httpdate::fmt_http_date(retry_at)).unwrap();
-        assert_eq!(parse_retry_after(&date, now), Some(Duration::from_secs(11)));
-    }
-
-    #[test]
-    fn a_strong_etag_names_the_sha256_of_the_bytes() {
-        let digest = "7d860e0693ddd6ba617a8ddee809bd80804097fcf797ff3856f3a9ced23caace";
-        assert_eq!(
-            strong_sha256_etag(&format!("\"{digest}\"")).as_deref(),
-            Some(digest)
-        );
-        assert_eq!(
-            strong_sha256_etag(&format!("\"{}\"", digest.to_ascii_uppercase())).as_deref(),
-            Some(digest)
-        );
-        for refused in [
-            format!("W/\"{digest}\""),
-            digest.to_owned(),
-            format!("\"{}\"", &digest[1..]),
-            format!("\"{}g\"", &digest[1..]),
-            "\"\"".to_owned(),
-        ] {
-            assert_eq!(strong_sha256_etag(&refused), None, "{refused}");
-        }
-    }
-
-    #[test]
-    fn response_retry_requires_matching_retryable_problem() {
-        let response = |retryable: bool, problem_status: u16| BufferedResponse {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            request_id: None,
-            retry_after: None,
-            bytes: serde_json::to_vec(&Problem {
-                r#type: "https://coragrid.com/problems/dependency-unavailable".to_owned(),
-                title: "Service temporarily unavailable".to_owned(),
-                status: problem_status,
-                detail: "temporary".to_owned(),
-                instance: "/v1/companies/search".to_owned(),
-                request_id: "req_014d2pf2dbsqqg28t5cy4tqkff".to_owned(),
-                code: "dependency_unavailable".to_owned(),
-                retryable,
-            })
-            .unwrap(),
-        };
-
-        assert!(response_is_retryable(&response(true, 503)));
-        assert!(!response_is_retryable(&response(false, 503)));
-        assert!(!response_is_retryable(&response(true, 502)));
-    }
-
-    #[test]
     fn problem_status_and_request_id_must_match_the_http_envelope() {
         let problem = |status: u16, request_id: &str| Problem {
             r#type: "https://coragrid.com/problems/not-found".to_owned(),

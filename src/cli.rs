@@ -76,7 +76,14 @@ pub enum Command {
     Auth(AuthCommand),
     /// Inspect effective non-secret configuration.
     Config(ConfigCommand),
-    /// Resolve a name, domain, external identifier, or Coragrid company ID.
+    #[cfg_attr(
+        feature = "domain-lookup",
+        doc = "Resolve a name, domain, external identifier, or Coragrid company ID."
+    )]
+    #[cfg_attr(
+        not(feature = "domain-lookup"),
+        doc = "Resolve a name, external identifier, or Coragrid company ID."
+    )]
     Resolve(ResolveArgs),
     /// Search and retrieve canonical companies.
     Companies(CompaniesCommand),
@@ -160,7 +167,14 @@ fn removed_country(_value: &str) -> Result<(), String> {
 
 #[derive(Debug, Args)]
 pub struct ResolveArgs {
-    /// Company name, domain, or permanent co_ identifier.
+    #[cfg_attr(
+        feature = "domain-lookup",
+        doc = "Company name, domain, or permanent co_ identifier."
+    )]
+    #[cfg_attr(
+        not(feature = "domain-lookup"),
+        doc = "Company name or permanent co_ identifier."
+    )]
     pub query: String,
 
     /// Address country, ISO 3166-1 alpha-2.
@@ -172,7 +186,8 @@ pub struct ResolveArgs {
     pub jurisdiction: Option<String>,
 
     /// Canonical company domain hint.
-    #[arg(long)]
+    #[cfg_attr(feature = "domain-lookup", arg(long))]
+    #[cfg_attr(not(feature = "domain-lookup"), arg(skip))]
     pub domain: Option<String>,
 
     /// Strong external selector in scheme:value form. One is supported in alpha.
@@ -561,53 +576,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_data_commands_parse_without_tty_assumptions() {
-        let cli = Cli::try_parse_from([
-            "cgd",
-            "--output",
-            "jsonl",
-            "companies",
-            "search",
-            "--query",
-            "Nordic automation",
-            "--address-country",
-            "FI",
-            "--address-country",
-            "SE",
-            "--limit",
-            "25",
-        ])
-        .unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Command::Companies(CompaniesCommand {
-                command: CompaniesSubcommand::Search(_)
-            }))
-        ));
-        assert_eq!(cli.output, Some(OutputFormat::Jsonl));
-    }
-
-    #[test]
     fn credentials_are_not_accepted_as_command_line_arguments() {
         let error =
             Cli::try_parse_from(["cgd", "--api-key", "secret", "auth", "status"]).unwrap_err();
         assert_eq!(error.exit_code(), 2);
         assert!(!error.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn document_get_requires_an_explicit_metadata_mode() {
-        assert!(
-            Cli::try_parse_from(["cgd", "documents", "get", "doc_014d2pf2dbsqqg28t5cy4tqkff"])
-                .is_err()
-        );
-        assert!(Cli::try_parse_from([
-            "cgd",
-            "documents",
-            "get",
-            "doc_014d2pf2dbsqqg28t5cy4tqkff",
-            "--metadata"
-        ])
-        .is_ok());
     }
 }

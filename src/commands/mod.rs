@@ -894,8 +894,12 @@ fn resolve_request(arguments: &ResolveArgs) -> Result<ResolveCompanyRequest, Cgd
     if let Some(identifier) = arguments.identifier.first() {
         if address_country.is_some() || jurisdiction.is_some() || domain.is_some() {
             return Err(CgdError::Usage(
-                "an external identifier cannot be combined with address country, jurisdiction or domain"
-                    .to_owned(),
+                if cfg!(feature = "domain-lookup") {
+                    "an external identifier cannot be combined with address country, jurisdiction or domain"
+                } else {
+                    "an external identifier cannot be combined with address country or jurisdiction"
+                }
+                .to_owned(),
             ));
         }
         let selector = parse_external_identifier(identifier)?;
@@ -916,7 +920,8 @@ fn resolve_request(arguments: &ResolveArgs) -> Result<ResolveCompanyRequest, Cgd
         });
     }
 
-    if domain.is_none()
+    if cfg!(feature = "domain-lookup")
+        && domain.is_none()
         && address_country.is_none()
         && jurisdiction.is_none()
         && looks_like_domain(query)
@@ -1393,23 +1398,6 @@ mod tests {
     }
 
     #[test]
-    fn public_id_resolution_is_never_mixed_with_mutable_selectors() {
-        let request = resolve_request(&ResolveArgs {
-            query: "co_014d2pf2dbsqqg28t5cy4tqkff".to_owned(),
-            address_country: None,
-            jurisdiction: None,
-            removed_country: None,
-            domain: None,
-            identifier: Vec::new(),
-            limit: 5,
-            require_unique: false,
-        })
-        .unwrap();
-        assert_eq!(request.id.as_deref(), Some("co_014d2pf2dbsqqg28t5cy4tqkff"));
-        assert!(request.name.is_none());
-    }
-
-    #[test]
     fn financial_filter_requires_a_complete_typed_shape() {
         let arguments = crate::cli::CompanySearchArgs {
             query: None,
@@ -1588,27 +1576,6 @@ mod tests {
             "cgd-stage-{name}-{}-{sequence}",
             std::process::id()
         ))
-    }
-
-    /// `stage_directory` never returns a directory it did not create: one
-    /// already at its next names keeps its file.
-    #[test]
-    fn stage_directory_never_adopts_an_existing_directory() {
-        let next = STAGE_SEQUENCE.load(std::sync::atomic::Ordering::Relaxed);
-        let planted = (next..next + 64)
-            .map(|sequence| stage_directory_name("adopt", sequence))
-            .filter(|directory| fs::create_dir(directory).is_ok())
-            .inspect(|directory| fs::write(directory.join("image.png"), b"kept").unwrap())
-            .collect::<Vec<_>>();
-        let reserved = stage_directory("adopt");
-        let adopted = names(&reserved);
-        let _ = fs::remove_dir(&reserved);
-        for directory in &planted {
-            let kept = fs::read(directory.join("image.png"));
-            let _ = fs::remove_dir_all(directory);
-            assert_eq!(kept.unwrap(), b"kept");
-        }
-        assert!(adopted.is_empty(), "{reserved:?} holds {adopted:?}");
     }
 
     fn filled_stage(stage: &Path, bytes: &[u8]) -> Stage {

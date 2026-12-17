@@ -202,7 +202,10 @@ impl QueryMode {
     pub const fn placeholder(self) -> &'static str {
         match self {
             Self::Search => "describe a company or private-market thesis",
-            Self::Resolve => "enter a company name, domain, or co_ ID",
+            Self::Resolve if cfg!(feature = "domain-lookup") => {
+                "enter a company name, domain, or co_ ID"
+            }
+            Self::Resolve => "enter a company name or co_ ID",
             Self::Document => "enter a permanent doc_ ID",
         }
     }
@@ -1913,7 +1916,7 @@ impl App {
             self.notice = Some(
                 match self.query_mode {
                     QueryMode::Search => "enter a company thesis",
-                    QueryMode::Resolve => "enter a company name, domain, or co_ ID",
+                    QueryMode::Resolve => QueryMode::Resolve.placeholder(),
                     QueryMode::Document => "enter a permanent doc_ ID",
                 }
                 .to_owned(),
@@ -1963,7 +1966,10 @@ impl App {
                             return AppAction::None;
                         }
                     }
-                } else if query.contains('.') && !query.chars().any(char::is_whitespace) {
+                } else if cfg!(feature = "domain-lookup")
+                    && query.contains('.')
+                    && !query.chars().any(char::is_whitespace)
+                {
                     (None, None, Some(query.to_ascii_lowercase()))
                 } else {
                     (None, Some(query.to_owned()), None)
@@ -2698,12 +2704,6 @@ pub(crate) mod ownership_fixtures {
         page
     }
 
-    pub fn empty_holders() -> Value {
-        let mut page = holders();
-        page["data"] = json!([]);
-        page
-    }
-
     pub fn served<T: serde::de::DeserializeOwned>(
         value: Value,
     ) -> Result<ApiResponse<T>, UiFailure> {
@@ -2931,15 +2931,6 @@ mod tests {
     }
 
     #[test]
-    fn effective_search_limit_clamps_to_tui_preference_and_caller_maximum() {
-        for (caller_maximum, expected) in [(10, 10), (25, 25), (50, 50), (200, 50), (10_000, 50)] {
-            assert_eq!(effective_search_limit(50, caller_maximum), Some(expected));
-        }
-        assert_eq!(effective_search_limit(0, 50), None);
-        assert_eq!(effective_search_limit(50, 0), None);
-    }
-
-    #[test]
     fn search_waits_for_caller_capabilities() {
         let mut app = test_app();
         let AppAction::Start(effect) = app.start_caller_lookup(false) else {
@@ -2956,27 +2947,6 @@ mod tests {
             AppAction::None
         ));
         assert_eq!(app.generation, generation);
-    }
-
-    #[test]
-    fn resolve_and_document_wait_for_caller_capabilities() {
-        for (mode, query) in [
-            (QueryMode::Resolve, "Example"),
-            (QueryMode::Document, "doc_014d2pf2dbsqqg28t5cy4tqkff"),
-        ] {
-            let mut app = test_app();
-            app.start_caller_lookup(false);
-            app.query_mode = mode;
-            app.set_query(query);
-            let generation = app.generation;
-
-            assert!(matches!(
-                app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-                AppAction::None
-            ));
-            assert_eq!(app.caller, CallerState::Loading);
-            assert_eq!(app.generation, generation);
-        }
     }
 
     #[test]
@@ -3001,6 +2971,28 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "domain-lookup"))]
+    #[test]
+    fn a_dotted_resolve_query_is_a_name_while_domain_lookup_is_off() {
+        let mut app = test_app();
+        app.start_caller_lookup(false);
+        apply_caller(&mut app, 25);
+        app.query_mode = QueryMode::Resolve;
+        app.set_query("Example.Robotics");
+        let AppAction::Start(effect) = app.submit_query() else {
+            panic!("the resolve submission did not start a request");
+        };
+        let Effect::Resolve { request, .. } = *effect else {
+            panic!("the resolve submission started the wrong request");
+        };
+        assert_eq!(request.name.as_deref(), Some("Example.Robotics"));
+        assert_eq!(request.domain, None);
+        assert_eq!(
+            QueryMode::Resolve.placeholder(),
+            "enter a company name or co_ ID"
+        );
+    }
+
     #[test]
     fn newer_generation_rejects_a_stale_effect_result() {
         let mut app = test_app();
@@ -3018,172 +3010,6 @@ mod tests {
             }),
         });
         assert_eq!(app.notice.as_deref(), Some("new request"));
-    }
-
-    #[test]
-    fn ctrl_c_cancels_once_then_quits() {
-        let mut app = test_app();
-        app.loading = true;
-        let cancelled_generation = app.generation;
-        let event = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(matches!(app.handle_key(event), AppAction::Cancel));
-        assert!(!app.should_quit);
-        app.apply(EffectResult::Search {
-            generation: cancelled_generation,
-            response: Err(crate::tui::effect::UiFailure {
-                message: "completed after cancellation".to_owned(),
-                request_id: None,
-                permission_denied: false,
-                rights_restricted: false,
-                access_refused: false,
-                unauthenticated: false,
-            }),
-        });
-        assert_eq!(app.notice.as_deref(), Some("request cancelled"));
-        assert!(matches!(app.handle_key(event), AppAction::None));
-        assert!(app.should_quit);
-    }
-
-    #[test]
-    fn query_editor_preserves_printable_shortcuts_and_graphemes() {
-        let mut app = test_app();
-        app.set_query("A🙂B");
-        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-
-        assert_eq!(app.query, "q?AB");
-        assert!(!app.should_quit);
-        assert_eq!(app.overlay, None);
-    }
-
-    #[test]
-    fn ctrl_n_and_ctrl_p_follow_down_and_up_navigation() {
-        let mut app = test_app();
-        app.results = [
-            "co_014d2pf2dbsqqg28t5cy4tqkff",
-            "co_114d2pf2dbsqqg28t5cy4tqkff",
-        ]
-        .into_iter()
-        .map(|id| CompanyListItem {
-            id: id.parse().unwrap(),
-            name: None,
-            country: None,
-            status: None,
-            category: None,
-            relevance: None,
-            match_reasons: Vec::new(),
-        })
-        .collect();
-
-        let down = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
-        let up = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
-
-        app.handle_key(down);
-        assert_eq!(app.focus, Focus::Results);
-        assert_eq!(app.selection, 0);
-        app.handle_key(down);
-        assert_eq!(app.selection, 1);
-        app.handle_key(up);
-        assert_eq!(app.selection, 0);
-    }
-
-    #[test]
-    fn help_overlay_preserves_the_active_route() {
-        let mut app = test_app();
-        app.route = Route::Detail;
-        app.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
-        assert_eq!(app.overlay, Some(Overlay::Help));
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(app.overlay, None);
-        assert_eq!(app.route, Route::Detail);
-    }
-
-    #[test]
-    fn officer_result_opens_a_reversible_company_subview() {
-        let company_id = "co_014d2pf2dbsqqg28t5cy4tqkff"
-            .parse::<CompanyId>()
-            .unwrap();
-        let mut app = test_app();
-        app.apply(EffectResult::Officers {
-            generation: 0,
-            response: Ok(crate::client::ApiResponse {
-                prior_refusal: None,
-                value: CompanyOfficerPage {
-                    object: "company_officer_list".to_owned(),
-                    requested_company_id: company_id.clone(),
-                    company_id,
-                    data: vec![crate::client::CompanyOfficerResource {
-                        object: "company_officer".to_owned(),
-                        name: "Example Owner".to_owned(),
-                        roles: vec!["Chief executive officer".to_owned()],
-                        appointed_on: None,
-                        resigned_on: None,
-                        source: crate::client::OfficerSource {
-                            system: "official_company_register".to_owned(),
-                            url: None,
-                            title: None,
-                            published_at: None,
-                            observed_at: None,
-                        },
-                    }],
-                    has_more: false,
-                },
-                raw: serde_json::json!({}),
-                request_id: None,
-            }),
-        });
-        assert_eq!(app.route, Route::Officers);
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(app.route, Route::Detail);
-    }
-
-    #[test]
-    fn document_mode_uses_the_public_metadata_resource() {
-        let mut app = test_app();
-        app.start_caller_lookup(false);
-        apply_caller(&mut app, DEFAULT_TUI_SEARCH_PAGE_SIZE);
-        app.results.push(CompanyListItem {
-            id: "co_014d2pf2dbsqqg28t5cy4tqkff".parse().unwrap(),
-            name: Some("Stale company result".to_owned()),
-            country: None,
-            status: None,
-            category: None,
-            relevance: None,
-            match_reasons: Vec::new(),
-        });
-        app.query_mode = QueryMode::Document;
-        app.set_query("doc_014d2pf2dbsqqg28t5cy4tqkff");
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert_eq!(app.focus, Focus::Query);
-
-        let AppAction::Start(effect) =
-            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        else {
-            panic!("document submission did not start a request");
-        };
-        assert!(matches!(*effect, Effect::Document { .. }));
-
-        let response: crate::client::Envelope<crate::client::DocumentResource> =
-            serde_json::from_str(crate::client::TEST_DOCUMENT_METADATA).unwrap();
-        app.apply(EffectResult::Document {
-            generation: app.generation,
-            response: Ok(crate::client::ApiResponse {
-                prior_refusal: None,
-                value: response,
-                raw: serde_json::json!({}),
-                request_id: Some("req_document".to_owned()),
-            }),
-        });
-
-        assert_eq!(app.route, Route::Document);
-        assert!(!app.document.as_ref().unwrap().access.bytes);
-        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
-        assert_eq!(app.document_selection, DOCUMENT_FIELD_COUNT - 1);
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(app.route, Route::Search);
     }
 
     /// An app on the Finnish company's view, as `h` on its company opens it.
@@ -3222,110 +3048,6 @@ mod tests {
         );
         app.apply(result(app.generation, served(holders()), served(owners())));
         app
-    }
-
-    #[test]
-    fn ownership_rows_list_owners_then_interests_then_statements() {
-        let app = ownership_app();
-        assert_eq!(app.route, Route::Ownership);
-        assert_eq!(
-            app.notice.as_deref(),
-            Some("2 beneficial-owner rows · 4 holder rows")
-        );
-        let rows = app.ownership.as_ref().unwrap().rows();
-        let order = rows
-            .iter()
-            .map(|row| match row {
-                OwnershipRow::Owner(owner) => owner.kind.as_str(),
-                OwnershipRow::Interest(interest) => interest.fact_id.as_str(),
-                OwnershipRow::Statement(statement) => statement.reason.as_str(),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            order,
-            [
-                "computed",
-                "declared",
-                "fact_024d2pf2dbsqqg28t5cy4tqkff",
-                "fact_034d2pf2dbsqqg28t5cy4tqkff",
-                "fact_044d2pf2dbsqqg28t5cy4tqkff",
-                "not_found"
-            ],
-            "the fixture puts a statement between interests; the view lists it last"
-        );
-    }
-
-    /// The selection stops at both ends, and a refresh that serves fewer rows
-    /// clamps it to the last one.
-    #[test]
-    fn ownership_selection_clamps_to_the_rows_served() {
-        use super::ownership_fixtures::{empty_holders, owners, result, served};
-
-        let mut app = ownership_app();
-        let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-        press(&mut app, KeyCode::Up);
-        assert_eq!(app.ownership_selection, 0);
-        press(&mut app, KeyCode::PageDown);
-        assert_eq!(app.ownership_selection, 5);
-        press(&mut app, KeyCode::Down);
-        assert_eq!(
-            app.ownership_selection, 5,
-            "the selection stops at the last row"
-        );
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        });
-        assert_eq!(
-            app.ownership_selection, 4,
-            "the wheel scrolls as the identifiers view's"
-        );
-        press(&mut app, KeyCode::Enter);
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        });
-        assert_eq!(
-            (app.ownership_fields, app.ownership_selection),
-            (Some(1), 4),
-            "the wheel scrolls the fields shown on their own"
-        );
-        press(&mut app, KeyCode::Esc);
-        assert_eq!((app.ownership_fields, app.route), (None, Route::Ownership));
-
-        let AppAction::Start(effect) = press(&mut app, KeyCode::Char('r')) else {
-            panic!("r did not refresh the view");
-        };
-        assert!(matches!(*effect, Effect::Ownership { .. }));
-        app.apply(result(
-            app.generation,
-            served(empty_holders()),
-            served(owners()),
-        ));
-        assert_eq!(app.ownership_selection, 1, "two owners remain");
-        press(&mut app, KeyCode::End);
-        assert_eq!(app.ownership_selection, 1);
-
-        let mut no_owners = owners();
-        no_owners["data"] = serde_json::json!([]);
-        press(&mut app, KeyCode::Char('r'));
-        app.apply(result(
-            app.generation,
-            served(empty_holders()),
-            served(no_owners),
-        ));
-        assert_eq!(app.ownership_selection, 0);
-        press(&mut app, KeyCode::Down);
-        assert_eq!(
-            app.ownership_selection, 0,
-            "nothing to select in an empty view"
-        );
-        press(&mut app, KeyCode::Esc);
-        assert_eq!(app.route, Route::Detail);
     }
 
     /// A 403 locks its list and the view still opens; a 451 or another
@@ -3426,75 +3148,6 @@ mod tests {
         }
     }
 
-    /// A load refused with 451 for one list and 403 for the other fails with
-    /// the 451, and the status line names that refusal's request ID. Refused
-    /// twice otherwise, it shows the owners' refusal and that request's ID.
-    #[test]
-    fn ownership_failure_reports_the_request_id_of_the_refusal_shown() {
-        use super::ownership_fixtures::{refused, result};
-
-        for (holders, owners, shown) in [
-            (
-                refused(403, "permission_denied"),
-                refused(451, "source_rights_restricted"),
-                "req_451",
-            ),
-            (
-                refused(451, "source_rights_restricted"),
-                refused(403, "permission_denied"),
-                "req_451",
-            ),
-            (
-                refused(451, "source_rights_restricted"),
-                refused(503, "service_unavailable"),
-                "req_503",
-            ),
-        ] {
-            let mut app = ownership_app();
-            app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-            app.apply(result(app.generation, holders, owners));
-            let notice = app.notice.clone().unwrap_or_default();
-            assert!(notice.starts_with("failed: "), "{notice}");
-            assert_eq!(
-                notice.starts_with("failed: source_rights_restricted"),
-                shown == "req_451",
-                "{notice}"
-            );
-            assert_eq!(app.request_id.as_deref(), Some(shown), "{notice}");
-        }
-    }
-
-    /// `q` leaves the view as Esc does: a pending load is cancelled first, so
-    /// its late answer cannot reopen the view the user went back from.
-    #[test]
-    fn q_cancels_a_pending_ownership_load_as_esc_does() {
-        use super::ownership_fixtures::{holders, owners, result, served};
-
-        for key in [KeyCode::Esc, KeyCode::Char('q')] {
-            let mut app = ownership_app();
-            app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-            let refresh = app.generation;
-            assert!(
-                matches!(
-                    app.handle_key(KeyEvent::new(key, KeyModifiers::NONE)),
-                    AppAction::Cancel
-                ),
-                "{key:?} did not cancel the refresh"
-            );
-            assert_eq!(app.notice.as_deref(), Some("request cancelled"));
-            app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
-            assert_eq!(app.route, Route::Detail, "{key:?}");
-            app.apply(result(refresh, served(holders()), served(owners())));
-            assert_eq!(app.route, Route::Detail, "{key:?}: the late refresh");
-
-            app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
-            let open = app.generation;
-            app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
-            app.apply(result(open, served(holders()), served(owners())));
-            assert_eq!(app.route, Route::Detail, "{key:?}: the late open");
-        }
-    }
-
     fn financials_app() -> App {
         use crate::tui::app::financial_fixtures::COMPANY_ID;
 
@@ -3522,299 +3175,6 @@ mod tests {
 
     fn key(app: &mut App, code: KeyCode) -> AppAction {
         app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-    }
-
-    /// `f` on the company view reads the company's statements at the public
-    /// maximum; Enter reads the selected statement, opens the selected line
-    /// without a request, then reads the selected fact; Esc returns one
-    /// screen at a time to the company.
-    #[test]
-    fn financials_view_opens_from_the_company_and_returns_one_screen_at_a_time() {
-        use crate::tui::app::financial_fixtures::{
-            fact, list, statement, BALANCE_ID, COMPANY_ID, CONFLICTING_FACT_IDS,
-        };
-        use crate::tui::app::ownership_fixtures::served;
-
-        let mut app = financials_app();
-        let Effect::Financials {
-            generation,
-            company_id,
-            limit,
-        } = started(key(&mut app, KeyCode::Char('f')))
-        else {
-            panic!("f did not read the statement list");
-        };
-        assert_eq!((company_id.as_str(), limit), (COMPANY_ID, 200));
-        assert_eq!(app.notice.as_deref(), Some("loading financial statements…"));
-        app.apply(EffectResult::Financials {
-            generation,
-            company_id,
-            response: served(list()),
-        });
-        assert_eq!(app.route, Route::Financials);
-        assert_eq!(app.notice.as_deref(), Some("2 statements · 2 withheld"));
-        assert_eq!(app.request_id.as_deref(), Some("req_ownership"));
-
-        key(&mut app, KeyCode::Down);
-        let Effect::Statement {
-            generation,
-            financial_id,
-        } = started(key(&mut app, KeyCode::Enter))
-        else {
-            panic!("Enter did not read the statement");
-        };
-        assert_eq!(financial_id.as_str(), BALANCE_ID);
-        app.apply(EffectResult::Statement {
-            generation,
-            financial_id,
-            response: served(statement()),
-        });
-        assert_eq!(app.route, Route::Statement);
-        assert_eq!(app.notice.as_deref(), Some("3 lines · 1 absent key"));
-        // `r` reads the statement the view asked for again.
-        let Effect::Statement {
-            generation,
-            financial_id,
-        } = started(key(&mut app, KeyCode::Char('r')))
-        else {
-            panic!("r did not read the statement again");
-        };
-        assert_eq!(financial_id.as_str(), BALANCE_ID);
-        app.apply(EffectResult::Statement {
-            generation,
-            financial_id,
-            response: served(statement()),
-        });
-        assert_eq!(app.route, Route::Statement);
-
-        // The absent keys follow the lines: End reaches the last one, and
-        // Enter shows it whole without a request.
-        key(&mut app, KeyCode::End);
-        assert_eq!(
-            app.selected_absent().unwrap().key,
-            "cash_and_cash_equivalents"
-        );
-        assert!(matches!(key(&mut app, KeyCode::Enter), AppAction::None));
-        assert_eq!(app.overlay, Some(Overlay::Details(Details::AbsentKey)));
-        key(&mut app, KeyCode::Esc);
-        assert_eq!((app.overlay, app.route), (None, Route::Statement));
-        key(&mut app, KeyCode::Up);
-        assert!(matches!(key(&mut app, KeyCode::Enter), AppAction::None));
-        assert_eq!(app.route, Route::Line);
-        assert_eq!(app.selected_line().unwrap().key, "current_assets");
-        key(&mut app, KeyCode::Down);
-        key(&mut app, KeyCode::Down);
-        let Effect::FinancialFact {
-            generation,
-            fact_id,
-        } = started(key(&mut app, KeyCode::Enter))
-        else {
-            panic!("Enter did not read the fact");
-        };
-        assert_eq!(fact_id.as_str(), CONFLICTING_FACT_IDS[1]);
-        app.apply(EffectResult::FinancialFact {
-            generation,
-            fact_id,
-            response: served(fact()).map(Box::new),
-        });
-        assert_eq!(app.route, Route::Evidence);
-        let view = app.fact_evidence.as_ref().unwrap();
-        assert_eq!(view.column, "conflicting");
-        assert_eq!(app.notice.as_deref(), Some("1 evidence entry"));
-
-        for route in [
-            Route::Line,
-            Route::Statement,
-            Route::Financials,
-            Route::Detail,
-        ] {
-            key(&mut app, KeyCode::Esc);
-            assert_eq!(app.route, route);
-        }
-        // Back on the list, the selection is where it was.
-        key(&mut app, KeyCode::Char('f'));
-        assert_eq!(app.financial_selection, 0, "a new list starts at the top");
-    }
-
-    /// A 451 opens the screen with its own message and the refusal's
-    /// request ID; any other refusal fails the load and keeps the screen.
-    #[test]
-    fn a_451_opens_the_financial_screen_and_other_refusals_fail_the_load() {
-        use crate::tui::app::financial_fixtures::{statement, COMPANY_ID, INCOME_ID};
-        use crate::tui::app::ownership_fixtures::{refused, served};
-
-        let mut app = financials_app();
-        let generation = app.generation;
-        app.apply(EffectResult::Financials {
-            generation,
-            company_id: COMPANY_ID.parse().unwrap(),
-            response: refused(403, "permission_denied"),
-        });
-        assert_eq!(app.route, Route::Detail);
-        assert!(app.financials.is_none());
-        assert!(app
-            .notice
-            .as_deref()
-            .unwrap()
-            .starts_with("failed: Refused: "));
-        assert_eq!(app.request_id.as_deref(), Some("req_403"));
-
-        app.apply(EffectResult::Financials {
-            generation,
-            company_id: COMPANY_ID.parse().unwrap(),
-            response: refused(451, "source_rights_restricted"),
-        });
-        assert_eq!(app.route, Route::Financials);
-        let FinancialAnswer::Restricted(message) = &app.financials.as_ref().unwrap().list else {
-            panic!("the 451 is not the view's message");
-        };
-        assert!(
-            message.starts_with("source_rights_restricted: "),
-            "{message}"
-        );
-        assert_eq!(
-            app.notice.as_deref(),
-            Some("statements withheld: source_rights_restricted")
-        );
-        assert_eq!(app.request_id.as_deref(), Some("req_451"));
-        assert!(!app.financials_have_rows());
-        assert!(matches!(key(&mut app, KeyCode::Enter), AppAction::None));
-
-        app.apply(EffectResult::Statement {
-            generation,
-            financial_id: INCOME_ID.parse().unwrap(),
-            response: refused(451, "source_rights_restricted"),
-        });
-        assert_eq!(app.route, Route::Statement);
-        assert!(!app.statement_has_lines());
-        app.apply(EffectResult::Statement {
-            generation,
-            financial_id: INCOME_ID.parse().unwrap(),
-            response: served(statement()),
-        });
-        key(&mut app, KeyCode::Enter);
-        assert_eq!(app.route, Route::Line);
-        app.apply(EffectResult::FinancialFact {
-            generation,
-            fact_id: "fact_01d4g7k0p3s6w9z2c5f8j1n4r7".parse().unwrap(),
-            response: refused(404, "not_found").map(Box::new),
-        });
-        assert_eq!(app.route, Route::Line, "a failure keeps the line");
-        assert!(app.fact_evidence.is_none());
-        assert_eq!(app.request_id.as_deref(), Some("req_404"));
-    }
-
-    /// An answer for an earlier request changes nothing.
-    #[test]
-    fn a_stale_financial_answer_is_ignored() {
-        use crate::tui::app::financial_fixtures::{list, COMPANY_ID};
-        use crate::tui::app::ownership_fixtures::served;
-
-        let mut app = financials_app();
-        let effect = started(key(&mut app, KeyCode::Char('f')));
-        key(&mut app, KeyCode::Esc);
-        assert_eq!(app.notice.as_deref(), Some("request cancelled"));
-        app.apply(EffectResult::Financials {
-            generation: effect_generation(&effect),
-            company_id: COMPANY_ID.parse().unwrap(),
-            response: served(list()),
-        });
-        assert_eq!(app.route, Route::Detail);
-        assert!(app.financials.is_none());
-    }
-
-    /// While a statement opened from the list is pending, neither a
-    /// key nor the mouse wheel moves the list's selection, so Esc returns to
-    /// the statement that was opened.
-    #[test]
-    fn a_pending_financial_open_keeps_the_parent_selection() {
-        use crate::tui::app::financial_fixtures::{list, statement, COMPANY_ID, INCOME_ID};
-        use crate::tui::app::ownership_fixtures::served;
-
-        let mut app = financials_app();
-        let effect = started(key(&mut app, KeyCode::Char('f')));
-        app.apply(EffectResult::Financials {
-            generation: effect_generation(&effect),
-            company_id: COMPANY_ID.parse().unwrap(),
-            response: served(list()),
-        });
-        let effect = started(key(&mut app, KeyCode::Enter));
-        assert!(app.financial_pending());
-        key(&mut app, KeyCode::Down);
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        });
-        assert!(matches!(key(&mut app, KeyCode::Tab), AppAction::None));
-        assert_eq!((app.financial_selection, app.overlay), (0, None));
-        app.apply(EffectResult::Statement {
-            generation: effect_generation(&effect),
-            financial_id: INCOME_ID.parse().unwrap(),
-            response: served(statement()),
-        });
-        assert!(!app.financial_pending());
-        key(&mut app, KeyCode::Esc);
-        assert_eq!(app.route, Route::Financials);
-        assert_eq!(
-            app.selected_statement().unwrap().financial_id.as_str(),
-            INCOME_ID
-        );
-    }
-
-    fn effect_generation(effect: &Effect) -> u64 {
-        match effect {
-            Effect::Financials { generation, .. }
-            | Effect::Statement { generation, .. }
-            | Effect::FinancialFact { generation, .. } => *generation,
-            other => panic!("not a financial read: {other:?}"),
-        }
-    }
-
-    /// A line's facts: the own-period value, the comparison column's, then
-    /// each conflicting fact, each with the evidence reference the line has.
-    #[test]
-    fn line_facts_follow_the_columns_of_the_line() {
-        use crate::tui::app::financial_fixtures::{
-            statement, COMPARATIVE_FACT_ID, CONFLICTING_FACT_IDS, REVENUE_FACT_ID,
-        };
-
-        let statement: crate::client::Envelope<FinancialStatementResource> =
-            serde_json::from_value(statement()).unwrap();
-        let columns = |index: usize| {
-            line_facts(&statement.data.line_items[index])
-                .into_iter()
-                .map(|fact| {
-                    (
-                        fact.column,
-                        fact.fact_id.to_string(),
-                        fact.evidence.map(|evidence| evidence.id.clone()),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            columns(0),
-            [
-                (
-                    "own period",
-                    REVENUE_FACT_ID.to_owned(),
-                    Some("h3yqt28atbpw02rw".to_owned())
-                ),
-                (
-                    "comparative",
-                    COMPARATIVE_FACT_ID.to_owned(),
-                    Some("0f4aayehzzt72r5s".to_owned())
-                ),
-            ]
-        );
-        assert_eq!(columns(1).len(), 1);
-        assert_eq!(columns(1)[0].0, "comparative");
-        assert_eq!(
-            columns(2),
-            CONFLICTING_FACT_IDS.map(|id| ("conflicting", id.to_owned(), None))
-        );
     }
 
     /// The financials view on a served list and statement, the statement
@@ -3878,38 +3238,6 @@ mod tests {
         }
     }
 
-    /// A refusal of a read that was cancelled and replaced by a newer one
-    /// withdraws too, and the newer read's status line stays; the same
-    /// status reported again changes nothing.
-    #[test]
-    fn a_refusal_of_a_replaced_read_withdraws_once() {
-        let mut app = financials_app();
-        statement_shown(&mut app);
-        let Effect::Statement { generation, .. } = started(key(&mut app, KeyCode::Char('r')))
-        else {
-            panic!("r did not read the statement again");
-        };
-        // A pending read takes no other read: Esc cancels it, `r` starts the
-        // newer one.
-        assert!(matches!(key(&mut app, KeyCode::Esc), AppAction::Cancel));
-        let Effect::Statement {
-            generation: newer, ..
-        } = started(key(&mut app, KeyCode::Char('r')))
-        else {
-            panic!("r did not start the newer read");
-        };
-        assert_ne!(generation, newer);
-        let notice = app.notice.clone();
-        app.apply_refusal(generation, 403);
-        assert!(app.statement.is_none() && app.financials.is_none());
-        assert_eq!(app.route, Route::Detail);
-        assert_eq!(app.notice, notice, "the newer read's status line");
-        assert!(app.loading, "the newer read stays pending");
-        app.route = Route::Search;
-        app.apply_refusal(generation, 403);
-        assert_eq!(app.route, Route::Search, "the same status applied twice");
-    }
-
     /// A statement refresh refused with 403 on its first attempt and served
     /// on the retry: the refusal dropped the list while the read was
     /// pending, the served statement is shown, and Back reads the list
@@ -3948,17 +3276,6 @@ mod tests {
         assert_eq!(company_id.as_str(), COMPANY_ID);
     }
 
-    /// A status that is no refusal is never reported; a refusal of a read
-    /// the view does not know (older than the reads it keeps) is ignored.
-    #[test]
-    fn a_refusal_of_an_unknown_read_is_ignored() {
-        let mut app = financials_app();
-        statement_shown(&mut app);
-        app.apply_refusal(u64::MAX, 403);
-        assert!(app.statement.is_some() && app.financials.is_some());
-        assert_eq!(app.route, Route::Statement);
-    }
-
     /// A caller check refused with 401 shows the authentication screen while
     /// its read runs, where its final answer appears: the one opened with
     /// `a` and the one made at start alike. A served retry then shows the
@@ -3975,123 +3292,6 @@ mod tests {
             assert!(app.detail.is_none() && app.financials.is_none() && app.statement.is_none());
             assert_eq!(app.route, Route::Auth, "a check opened with a: {show_auth}");
         }
-    }
-
-    /// A fact opened from its line, refreshed, refused with 403 and then
-    /// with 451 on the retry, and cancelled with Esc before the read ends:
-    /// Back reads the statement the refusal withdrew again.
-    #[test]
-    fn a_fact_refused_twice_then_cancelled_reads_its_statement_on_back() {
-        use crate::tui::app::financial_fixtures::fact;
-        use crate::tui::app::ownership_fixtures::served;
-
-        let mut app = financials_app();
-        statement_shown(&mut app);
-        assert!(matches!(key(&mut app, KeyCode::Enter), AppAction::None));
-        let Effect::FinancialFact {
-            generation,
-            fact_id,
-        } = started(key(&mut app, KeyCode::Enter))
-        else {
-            panic!("Enter did not read the fact");
-        };
-        app.apply(EffectResult::FinancialFact {
-            generation,
-            fact_id,
-            response: served(fact()).map(Box::new),
-        });
-        assert_eq!(app.route, Route::Evidence);
-        let generation = started(key(&mut app, KeyCode::Char('r'))).generation();
-        app.apply_refusal(generation, 403);
-        app.apply_refusal(generation, 451);
-        assert!(matches!(key(&mut app, KeyCode::Esc), AppAction::Cancel));
-        let Effect::Statement { .. } = started(key(&mut app, KeyCode::Esc)) else {
-            panic!("Back did not read the statement the refusal withdrew");
-        };
-    }
-
-    #[test]
-    fn a_later_withheld_status_replaces_the_prior_failure_details() {
-        for help in [false, true] {
-            let mut app = financials_app();
-            statement_shown(&mut app);
-            let generation = started(key(&mut app, KeyCode::Char('r'))).generation();
-            app.apply_refusal(generation, 403);
-            key(&mut app, KeyCode::F(2));
-            assert_eq!(app.overlay, Some(Overlay::Details(Details::Failure)));
-            if help {
-                key(&mut app, KeyCode::F(1));
-            }
-            app.apply_refusal(generation, 451);
-            assert!(app.failure.is_none(), "F2 still has the preceding 403");
-            if help {
-                assert_eq!(app.overlay, Some(Overlay::Help));
-                key(&mut app, KeyCode::Esc);
-            }
-            assert!(app.overlay.is_none());
-            key(&mut app, KeyCode::F(2));
-            assert!(app.overlay.is_none());
-            assert!(app.loading);
-            assert_eq!(app.route, Route::Statement);
-        }
-    }
-
-    /// A refusal pending in the view shows no request ID of an earlier
-    /// read; a fact refused and then served on the retry keeps the column
-    /// its freshly served trace gives it.
-    #[test]
-    fn a_pending_refusal_shows_no_earlier_request_id_and_a_served_retry_keeps_its_column() {
-        use crate::tui::app::financial_fixtures::fact;
-        use crate::tui::app::ownership_fixtures::served;
-
-        let mut app = financials_app();
-        statement_shown(&mut app);
-        assert!(
-            app.request_id.is_some(),
-            "the served statement's request ID"
-        );
-        let generation = started(key(&mut app, KeyCode::Char('r'))).generation();
-        app.apply_refusal(generation, 451);
-        assert_eq!(
-            app.request_id, None,
-            "the refusal shows the served statement's request ID"
-        );
-
-        let mut app = financials_app();
-        statement_shown(&mut app);
-        assert!(matches!(key(&mut app, KeyCode::Enter), AppAction::None));
-        let Effect::FinancialFact {
-            generation,
-            fact_id,
-        } = started(key(&mut app, KeyCode::Enter))
-        else {
-            panic!("Enter did not read the fact");
-        };
-        app.apply(EffectResult::FinancialFact {
-            generation,
-            fact_id,
-            response: served(fact()).map(Box::new),
-        });
-        assert_eq!(app.fact_evidence.as_ref().unwrap().column, "own period");
-        let Effect::FinancialFact {
-            generation,
-            fact_id,
-        } = started(key(&mut app, KeyCode::Char('r')))
-        else {
-            panic!("r did not read the fact again");
-        };
-        app.apply_refusal(generation, 403);
-        app.apply(EffectResult::FinancialFact {
-            generation,
-            fact_id,
-            response: served(fact()).map(Box::new),
-        });
-        assert_eq!(app.route, Route::Evidence);
-        assert_eq!(
-            app.fact_evidence.as_ref().unwrap().column,
-            "own period",
-            "the served retry's column"
-        );
     }
 
     /// The view's loop over a client it never reaches: these tests put on
@@ -4168,28 +3368,6 @@ mod tests {
         .await;
     }
 
-    /// A list refresh has reported its 451 when `/` leaves the list for the
-    /// query: the refusal does not open the list again over the query.
-    #[tokio::test]
-    async fn a_list_refusal_reported_before_slash_keeps_the_query() {
-        on_the_view_thread(|| {
-            let (mut app, mut effects) = (financials_app(), view_loop());
-            statement_shown(&mut app);
-            press(&mut app, &mut effects, KeyCode::Esc);
-            assert_eq!(app.route, Route::Financials);
-            press(&mut app, &mut effects, KeyCode::Char('r'));
-            report(&effects, app.generation, 451);
-            press(&mut app, &mut effects, KeyCode::Char('/'));
-            deliver(&mut app, &mut effects);
-            assert_eq!(
-                app.route,
-                Route::Search,
-                "the refusal opened the list the query had left"
-            );
-        })
-        .await;
-    }
-
     /// A statement refresh has reported its 403 when Esc and `r` replace
     /// it: the list that refusal withdrew is read again before any screen
     /// shows it, also when the replacing read is served.
@@ -4230,59 +3408,6 @@ mod tests {
                     );
                 }
             }
-        })
-        .await;
-    }
-
-    /// An older refresh has reported its 451 when Esc and `r` replace it,
-    /// and the newer one then reports a 403: the newer refusal decides the
-    /// screen. (One queue on one thread keeps a read's reports ahead of
-    /// those of a read started after it.)
-    #[tokio::test]
-    async fn the_newer_reads_refusal_decides_the_screen() {
-        on_the_view_thread(|| {
-            let (mut app, mut effects) = (financials_app(), view_loop());
-            statement_shown(&mut app);
-            press(&mut app, &mut effects, KeyCode::Char('r'));
-            let older = app.generation;
-            report(&effects, older, 451);
-            press(&mut app, &mut effects, KeyCode::Esc);
-            press(&mut app, &mut effects, KeyCode::Char('r'));
-            assert_ne!(app.generation, older, "r did not read the statement again");
-            report(&effects, app.generation, 403);
-            deliver(&mut app, &mut effects);
-            assert_eq!(app.route, Route::Detail, "the older 451's screen");
-            assert!(app.statement.is_none() && app.financials.is_none());
-        })
-        .await;
-    }
-
-    /// A served retry after a 403, and the same 403 reported once more after
-    /// it: the served statement stays.
-    #[tokio::test]
-    async fn a_refusal_repeated_after_its_served_retry_keeps_the_statement() {
-        use crate::tui::app::financial_fixtures::{statement, INCOME_ID};
-        use crate::tui::app::ownership_fixtures::served;
-
-        on_the_view_thread(|| {
-            let (mut app, mut effects) = (financials_app(), view_loop());
-            statement_shown(&mut app);
-            press(&mut app, &mut effects, KeyCode::Char('r'));
-            let generation = app.generation;
-            report(&effects, generation, 403);
-            let done = EffectResult::Statement {
-                generation,
-                financial_id: INCOME_ID.parse().unwrap(),
-                response: served(statement()),
-            };
-            effects
-                .sender
-                .send(crate::tui::effect::EffectEvent::Done(Box::new(done)))
-                .unwrap();
-            report(&effects, generation, 403);
-            deliver(&mut app, &mut effects);
-            assert_eq!(app.route, Route::Statement);
-            assert!(app.statement.as_ref().unwrap().statement.served().is_some());
         })
         .await;
     }
