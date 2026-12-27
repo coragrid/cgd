@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0 — 2026-12-27
+
+- The `companies get` table shows a company's address to a key with the `addresses:read` scope.
+  - The table gains an `address` row that names each stored part: `line_1`,
+    `line_2`, `city`, `region`, `postcode` and `country_name`. JSON and JSONL
+    print the parts under `address`, as 0.5.0 already does. CSV has no column
+    for it.
+  - The parts are in no postal order, so write them in the order the country
+    uses. The address can be a registered office, an agent's office or a
+    person's home; the output does not say which.
+  - `resolve`, `companies search` and the terminal UI do not show an address,
+    and a missing one does not mean that the company has none.
+  - Without the scope the output is the same as in 0.5.0.
+- On Linux and BSD, `zbus` moves from 5.17.0 to 6.9.0, which clears RUSTSEC-2026-0724.
+  - With the old version, a D-Bus message with an unknown header field, sent
+    by another program in the same session, could keep `cgd` from reading or
+    saving the stored API key. Keys saved by 0.5.0 stay readable.
+- The security policy supports the latest published 0.6.x release; upgrade from 0.5.x.
+
+Released with public API contract `0.8.0`.
+
 ## 0.5.0 — 2026-12-17
 
 - **Breaking:** `resolve` no longer looks up a company by its web domain.

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use keyring::{Entry, Error as KeyringError};
+use keyring_core::{Entry, Error as KeyringError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -86,11 +86,7 @@ pub struct OsCredentialStore;
 
 impl CredentialStore for OsCredentialStore {
     fn get(&self, reference: &CredentialReference) -> Result<Option<Credential>, CgdError> {
-        let entry = Entry::new(KEYRING_SERVICE, &reference.keyring_user()).map_err(|_| {
-            CgdError::Unavailable(format!(
-                "cannot initialize the OS credential store for {reference}"
-            ))
-        })?;
+        let entry = entry(reference)?;
         let mut encoded = match entry.get_password() {
             Ok(encoded) => encoded,
             Err(KeyringError::NoEntry) => return Ok(None),
@@ -156,11 +152,27 @@ impl CredentialStore for OsCredentialStore {
 }
 
 fn entry(reference: &CredentialReference) -> Result<Entry, CgdError> {
-    Entry::new(KEYRING_SERVICE, &reference.keyring_user()).map_err(|_| {
+    platform_entry(&reference.keyring_user()).map_err(|_| {
         CgdError::Unavailable(format!(
             "cannot initialize the OS credential store for {reference}"
         ))
     })
+}
+
+/// Opens an entry in the platform's own store: the macOS Keychain, the Windows
+/// Credential Manager or, on other Unix systems, the Secret Service.
+fn platform_entry(user: &str) -> keyring_core::Result<Entry> {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if keyring_core::get_default_store().is_none() {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new()?;
+        #[cfg(target_os = "windows")]
+        let store = windows_native_keyring_store::Store::new()?;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let store = zbus_secret_service_keyring_store::Store::new()?;
+        keyring_core::set_default_store(store);
+    }
+    Entry::new(KEYRING_SERVICE, user)
 }
 
 #[derive(Serialize, Deserialize)]

@@ -431,6 +431,99 @@ async fn company_csv_columns_are_the_same_for_every_status_shape() {
     server.abort();
 }
 
+/// The address each company ID serves: every part and a `display` member
+/// the contract does not list, none (a caller without `addresses:read`, or
+/// an older API), and two parts carrying a terminal control and a bidi
+/// override.
+fn served_address(id: &str) -> Option<Value> {
+    match id {
+        COMPANY_ID => Some(json!({
+            "display": "Fixturekatu 42, Unit R3, Mallikaupunki, Testimaa, 00991, Finland",
+            "line_1": "Fixturekatu 42",
+            "line_2": "Unit R3",
+            "city": "Mallikaupunki",
+            "region": "Testimaa",
+            "postcode": "00991",
+            "country_name": "Finland"
+        })),
+        REDIRECT_COMPANY_ID => Some(json!({
+            "city": "Malli\u{202e}kaupunki",
+            "postcode": "00991\u{1b}[2J"
+        })),
+        _ => None,
+    }
+}
+
+/// `address` through the compiled binary: one table row right after the
+/// country with the parts labelled and escaped, no row when absent; JSON and
+/// JSONL as served; CSV and `--quiet` unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn company_address_is_one_table_row_and_raw_in_json() {
+    let (base_url, server) = spawn(Router::new().route(
+        "/v1/companies/{company_id}",
+        get(|Path(id): Path<String>| async move {
+            let mut company = status_company(&id, None);
+            if let Some(address) = served_address(&id) {
+                company["address"] = address;
+            }
+            Json(json!({"data": company}))
+        }),
+    ))
+    .await;
+    let table = |id: &str| {
+        successful_stdout(run_cgd(
+            &base_url,
+            ["--output", "table", "companies", "get", id],
+        ))
+    };
+
+    let rich = table(COMPANY_ID);
+    assert!(
+        rich.contains(
+            "country              FI\n\
+             address              line_1=Fixturekatu 42; line_2=Unit R3; city=Mallikaupunki; region=Testimaa; postcode=00991; country_name=Finland\n\
+             company status"
+        ),
+        "{rich}"
+    );
+    assert_eq!(rich.matches("address").count(), 1, "{rich}");
+    let absent = table(SECOND_COMPANY_ID);
+    assert!(!absent.contains("address"), "{absent}");
+    let parts = table(REDIRECT_COMPANY_ID);
+    assert!(
+        parts.contains(
+            "country              FI\n\
+             address              city=Malli\\u{202e}kaupunki; postcode=00991\\u{1b}[2J\n"
+        ),
+        "{parts}"
+    );
+
+    for id in [COMPANY_ID, SECOND_COMPANY_ID, REDIRECT_COMPANY_ID] {
+        for format in ["json", "jsonl"] {
+            let value: Value = serde_json::from_str(&successful_stdout(run_cgd(
+                &base_url,
+                ["--output", format, "companies", "get", id],
+            )))
+            .unwrap();
+            assert_eq!(value.get("address").cloned(), served_address(id), "{id}");
+        }
+    }
+    let csv = successful_stdout(run_cgd(
+        &base_url,
+        ["--output", "csv", "companies", "get", COMPANY_ID],
+    ));
+    assert_eq!(
+        csv,
+        format!("{COMPANY_CSV_HEADER}{COMPANY_ID},active,Example Robotics Oy,FI,,Oy,,,\n")
+    );
+    let quiet = successful_stdout(run_cgd(
+        &base_url,
+        ["--quiet", "companies", "get", COMPANY_ID],
+    ));
+    assert_eq!(quiet, format!("{COMPANY_ID}\n"));
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn human_output_escapes_terminal_controls_and_machine_formats_preserve_values() {
     const NAME: &str = "Example \x1b]52;c;YXVkaXQ=\x07 Oy";

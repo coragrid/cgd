@@ -370,6 +370,27 @@ pub struct CompanyResource {
     pub as_of_date: Option<String>,
     #[serde(default)]
     pub identifiers: Vec<CompanyIdentifier>,
+    /// The address the register publishes, on the single company read for
+    /// a caller holding `addresses:read`; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<CompanyAddress>,
+}
+
+/// The parts of a company's stored address, each absent when not stored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompanyAddress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_2: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

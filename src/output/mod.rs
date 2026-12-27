@@ -5,12 +5,12 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
 use crate::client::{
-    CallerResource, CompanyBeneficialOwnerPage, CompanyId, CompanyIdentifier, CompanyOfficerPage,
-    CompanyOwnershipInterestPage, CompanyPage, CompanyRelationshipsResource, CompanyResource,
-    CompanyStatus, DocumentResource, EvidenceRect, FactAssertion, FactEvidenceImage, FactResource,
-    FactTrace, FactValidTime, FinancialAccuracy, FinancialEvidenceEntry,
-    FinancialEvidenceReference, FinancialFactTrace, FinancialLineItem, FinancialPeriod,
-    FinancialSource, FinancialStatementHeader, FinancialStatementListPage,
+    CallerResource, CompanyAddress, CompanyBeneficialOwnerPage, CompanyId, CompanyIdentifier,
+    CompanyOfficerPage, CompanyOwnershipInterestPage, CompanyPage, CompanyRelationshipsResource,
+    CompanyResource, CompanyStatus, DocumentResource, EvidenceRect, FactAssertion,
+    FactEvidenceImage, FactResource, FactTrace, FactValidTime, FinancialAccuracy,
+    FinancialEvidenceEntry, FinancialEvidenceReference, FinancialFactTrace, FinancialLineItem,
+    FinancialPeriod, FinancialSource, FinancialStatementHeader, FinancialStatementListPage,
     FinancialStatementResource, FinancialStatementSummary, Holder, LegalPerson, OwnershipHolding,
     OwnershipListItem, OwnershipThreshold, ResolutionCandidate, ResolutionResource, StatedEntity,
     UnitOf, WrittenKey,
@@ -659,6 +659,9 @@ impl<'a, W: Write> Renderer<'a, W> {
         }
         self.kv("name", company.name.as_deref().unwrap_or("n/a"))?;
         self.kv("country", company.country_code.as_deref().unwrap_or("n/a"))?;
+        if let Some(address) = company.address.as_ref() {
+            self.address_row(address)?;
+        }
         match company.company_status.as_ref() {
             // The object: its category, then its `local_name`.
             Some(CompanyStatus::Object(status)) => {
@@ -701,6 +704,26 @@ impl<'a, W: Write> Renderer<'a, W> {
             }
         }
         Ok(())
+    }
+
+    /// The parts served, labelled in the contract's order, never composed
+    /// into a postal address.
+    fn address_row(&mut self, address: &CompanyAddress) -> Result<(), CgdError> {
+        let parts = [
+            ("line_1", &address.line_1),
+            ("line_2", &address.line_2),
+            ("city", &address.city),
+            ("region", &address.region),
+            ("postcode", &address.postcode),
+            ("country_name", &address.country_name),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| value.as_deref().map(|value| format!("{label}={value}")))
+        .collect::<Vec<_>>();
+        if parts.is_empty() {
+            return Ok(());
+        }
+        self.kv("address", &parts.join("; "))
     }
 
     fn company_csv(&mut self, company: &CompanyResource) -> Result<(), CgdError> {
@@ -3018,6 +3041,7 @@ mod tests {
             operating_geography: None,
             as_of_date: None,
             identifiers: Vec::new(),
+            address: None,
         }
     }
 

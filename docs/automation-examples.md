@@ -46,6 +46,15 @@ cgd --output json companies get "${company_id}" \
 Store the returned `co_` ID. A redirected, split, or tombstoned handle remains
 resolvable and reports its lifecycle explicitly.
 
+A key that also holds `addresses:read` receives `address`, the parts of the
+company's stored address in no postal order, on `companies get` only. It can be
+a person's home. Read it as optional: its absence does not mean the company has
+no address. CSV output has no column for it.
+
+```bash
+cgd --output json companies get "${company_id}" | jq '.address? // empty'
+```
+
 ## Read normalized officers
 
 ```bash
