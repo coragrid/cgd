@@ -1,6 +1,6 @@
 [package]
 name = "cgd"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Official command-line interface for Coragrid source-linked private-market data infrastructure"

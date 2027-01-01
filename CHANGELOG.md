@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 — 2027-01-01
+
+- Upgrade zbus to 6.12.0 for RUSTSEC-2026-0752
+
+Released with public API contract `0.8.0`.
+
 ## 0.6.1 — 2026-12-30
 
 - Upgrade zbus to 6.10.0 for RUSTSEC-2026-0740
