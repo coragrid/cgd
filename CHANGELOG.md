@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 — 2026-12-30
+
+- Upgrade zbus to 6.10.0 for RUSTSEC-2026-0740
+
+Released with public API contract `0.8.0`.
+
 ## 0.6.0 — 2026-12-27
 
 - The `companies get` table shows a company's address to a key with the `addresses:read` scope.
